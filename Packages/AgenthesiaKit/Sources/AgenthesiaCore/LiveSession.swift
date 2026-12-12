@@ -48,6 +48,8 @@ public final class LiveSession {
     /// The draft a new session was started with (ADR-0040), held until it is submitted at the first idle state.
     /// It stays when startup fails or is cancelled, so the window can return it to the draft.
     public private(set) var initialPrompt: PromptDraft?
+    /// Stop All can reach this owner before it has a session record or while it waits for sign-in.
+    @ObservationIgnored private var pauseOnConnect = false
     /// The first prompt's images leave staging only after a successful connection.
     @ObservationIgnored private var initialImageFolder: URL?
     /// Where a new session works, once known; nil for a continued one.
@@ -450,12 +452,18 @@ public final class LiveSession {
                 message: self.controller?.errorMessage ?? "The agent \(status). Continue to reconnect."
             )
         }
-        guard let initialPrompt, let controller, let initialImageFolder else { return }
+        guard let initialPrompt, let controller, let initialImageFolder else {
+            if pauseOnConnect { try await controller?.stop() }
+            return
+        }
         let attachments = try initialPrompt.attachmentsForSubmission(in: initialImageFolder)
         do {
-            try await controller.submit(
-                Self.content(initialPrompt.text, attachments: attachments.urls, checkout: checkout)
-            )
+            let content = Self.content(initialPrompt.text, attachments: attachments.urls, checkout: checkout)
+            if pauseOnConnect {
+                try await controller.holdInitialPrompt(content)
+            } else {
+                try await controller.submit(content)
+            }
         } catch {
             // Submission can fail after appending the prompt but before publishing it. Keep the copies if
             // the log contains a prompt or we cannot read it back. This was the session's first submission.
@@ -761,6 +769,10 @@ public final class LiveSession {
 
     /// Stops the running turn and pauses the queue; the UI stops through `SessionManager.stop`.
     func stop() async {
+        if state == .starting || state == .signingIn {
+            pauseOnConnect = true
+            return
+        }
         do { try await controller?.stop() } catch { await refused(error) }
     }
 

@@ -206,6 +206,15 @@ Wave 3 now also depends on the core: #60 on #356, #317 on #355–#357, #318 on #
 
 Progress:
 
+- #358 ([ADR-0051](adr/0051-turns-between-sessions.md)) adds Stop All Agents to the Session menu and menu bar
+  item. The manager pauses every live owner, including sessions still starting. Swift Testing uses two MockAgent
+  turns waiting for permissions and one idle session, checks all three pauses before yielding and replays the
+  queues from SQLite. A separate test holds startup before its controller exists. A private, nonactivating
+  Debug app in temporary homes ran MockAgent in light and dark with no key window. In-process menu actions
+  exercised the Session menu (including its update delegate) and the menu bar content in an `NSHostingMenu`.
+  Both enabled for two waiting turns, paused all three queues and disabled again. The system status item,
+  global input, VoiceOver and system prompts were not exercised. Stop Tree and descendant propagation remain
+  with #317.
 - #356 (turn router) implements [ADR-0051](adr/0051-turns-between-sessions.md)'s hooks for #317. The manager receives
   each turn's result once and routes Stop to the owner. `LiveSession.didEnd` revokes the token and joins cleanup.
   `AgentLaunch` shares launch and bounded initialization with Settings and the command check. The owner confirmed

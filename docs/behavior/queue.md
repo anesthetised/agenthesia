@@ -96,6 +96,12 @@ sends the queue ([ADR-0028](../adr/0028-empty-draft-sends-queue.md)):
 
 ## Pausing
 
+**Stop All Agents** in the Session menu and the [menu bar item](menu-bar.md) stops every running turn and pauses
+every live session's queue, including idle sessions with empty queues. It is enabled only while a turn runs, even
+if that turn is waiting for a permission or a form. A session still starting or waiting for sign-in connects with
+its queue paused and its first message queued. The command has no shortcut. ⌘. still acts on the displayed session
+([ADR-0051](../adr/0051-turns-between-sessions.md)).
+
 The queue pauses, and no queued message is sent automatically, when:
 
 - the user stops the turn (Stop, ⌘. in the composer or the Session menu, or the round button), even if nothing was
@@ -150,6 +156,7 @@ captioned `not sent`.
 - 2026-12-12, #357: group messages by author, hold incoming messages while paused and limit steering to the
   parent when the user is uninvolved. Show and restore the reason an automatic send failed.
 - 2026-12-12, #356. Continue keeps the reason a steering send or Stop failed during a turn.
+- 2026-12-12, #358. Stop All Agents stops running turns and pauses every live queue.
 - 2026-12-12, #357: the live queue records one addition per message and keeps concurrent additions across edits and sends.
 - 2026-12-12, #357: recovery includes individual additions after the last saved queue.
 - 2026-11-19, #397 (review): a refusal before Send Now also pauses the queue; resuming clears its error.

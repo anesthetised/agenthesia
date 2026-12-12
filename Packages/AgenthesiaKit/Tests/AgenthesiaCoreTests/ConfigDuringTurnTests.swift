@@ -1,11 +1,11 @@
 import ACP
 import Foundation
 import JSONRPC
-import Persistence
 import TestSupport
 import Testing
 
 @testable import AgenthesiaCore
+@testable import Persistence
 
 /// Records the wire calls in order: `prompt <texts>` and `<option>=<value>` for each accepted change.
 private actor TurnConnection: ACP.AgentConnection {
@@ -16,6 +16,7 @@ private actor TurnConnection: ACP.AgentConnection {
         select("effort", .thoughtLevel, "high", ["high": "High", "max": "Max"]),
     ]
     private var refused: Set<ACP.ConfigOptionID> = []
+    private var malformedResponses = 0
     private var held: ACP.ConfigOptionID?
     private var release: CheckedContinuation<Void, Never>?
     private var turn: CheckedContinuation<ACP.StopReason, any Error>?
@@ -82,6 +83,12 @@ private actor TurnConnection: ACP.AgentConnection {
             await withCheckedContinuation { release = $0 }
         }
         if refused.contains(configId) { throw RPCError.invalidParams("Not now") }
+        if malformedResponses > 0 {
+            defer { malformedResponses -= 1 }
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: [], debugDescription: "Bad settings \(malformedResponses)")
+            )
+        }
         guard let index = options.firstIndex(where: { $0.id == configId }),
             case .select(_, let choices) = options[index].value, case .select(let wanted) = value
         else { throw RPCError.invalidParams() }
@@ -91,6 +98,7 @@ private actor TurnConnection: ACP.AgentConnection {
     }
 
     func refuse(_ ids: Set<ACP.ConfigOptionID>) { refused = ids }
+    func sendMalformedResponses(_ count: Int) { malformedResponses = count }
     /// The next change of `id` waits for `open()`.
     func hold(_ id: ACP.ConfigOptionID) { held = id }
     func open() {
@@ -261,10 +269,18 @@ private actor TurnConnection: ACP.AgentConnection {
     }
 
     @Test func aPendingChangeRefusedAtTheTurnsEndPausesTheQueue() async throws {
-        let (session, connection, _, directory) = try await running()
+        let (session, connection, store, directory) = try await running()
         defer { try? FileManager.default.removeItem(at: directory) }
         try await session.setConfigOption("model", to: .select("large"))
         try await session.submit([.init(text: "queued")])
+        session.appendEvents = { events, id in
+            if events.contains(where: { $0.kind == QueueDrainFailure.kind }) {
+                #expect(events.count == 2)
+                let pause = try JSONDecoder().decode(SessionEvent.self, from: events[0].payload)
+                #expect(pause == .queuePaused(true))
+            }
+            return try await store.append(events, to: id)
+        }
         await connection.refuse(["model"])
         await connection.finish(.endTurn)
         try await waitUntil { session.configError != nil }
@@ -275,7 +291,79 @@ private actor TurnConnection: ACP.AgentConnection {
         #expect(session.pendingConfig.isEmpty)
         #expect(current("model", in: session) == "small")
         #expect(await connection.calls == ["prompt work"])
+        let failure = try #require(session.queueError)
+        #expect(failure == session.configError)
         await session.close()
+
+        var older = TranscriptState()
+        for entry in try await store.events(in: session.session.id) {
+            let event =
+                entry.event.kind == QueueDrainFailure.kind
+                ? NewEvent(kind: "unknown", payload: entry.event.payload) : entry.event
+            try older.apply(.init(sessionID: entry.sessionID, sequence: entry.sequence, event: event))
+        }
+        #expect(older.queuePaused && older.queueError == nil && older.unsupportedEvents == 1)
+        #expect(older.queuedPrompts == session.queuedPrompts)
+
+        let history = try await SessionController.history(id: session.session.id, store: store)
+        #expect(history.queueError == failure)
+        let resumed = TurnConnection()
+        try await history.reopen(connection: resumed, client: .init(name: "test", version: "1"))
+        #expect(history.queueError == failure && history.queuePaused)
+        try await history.resumeQueue()
+        await resumed.waitUntilPrompting()
+        #expect(history.queueError == nil)
+        #expect(await resumed.calls == ["prompt queued"])
+        await history.close()
+        let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.queueError == nil)
+    }
+
+    @Test func aFailedResumeKeepsTheQueuePausedWithItsLatestError() async throws {
+        let (session, connection, store, directory) = try await running()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await session.setConfigOption("model", to: .select("large"))
+        try await session.submit([.init(text: "waiting")])
+        await connection.sendMalformedResponses(2)
+        await connection.finish(.endTurn)
+        try await waitUntil { session.queueError != nil }
+        for attempt in [2, 1] {
+            if attempt == 1 { await #expect(throws: DecodingError.self) { try await session.resumeQueue() } }
+            #expect(session.queueError?.details?.contains("Bad settings \(attempt)") == true)
+            #expect(session.queuePaused && session.transcript.queuePaused)
+            let saved = try await SessionController.restore(id: session.session.id, store: store)
+            #expect(saved.transcript == session.transcript)
+            #expect(saved.queuedPrompts.map(\.text) == ["waiting"])
+            #expect(await connection.calls == ["prompt work"])
+        }
+        try await session.resumeQueue()
+        await connection.waitUntilPrompting()
+        #expect(await connection.calls == ["prompt work", "model=large", "prompt waiting"])
+        #expect(!session.queuePaused && session.queueError == nil && session.queuedPrompts.isEmpty)
+        await session.close()
+        let saved = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(saved.queueError == nil && saved.queuedPrompts.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func stoppingOrClosingWhileADrainWaitsForSettingsDoesNotReportAnError(close: Bool) async throws {
+        let (session, connection, store, directory) = try await running()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await session.setConfigOption("model", to: .select("large"))
+        try await session.submit([.init(text: "waiting")])
+        await connection.hold("model")
+        await connection.finish(.endTurn)
+        await connection.waitUntilHolding()
+        if !close {
+            try await session.stop()
+            await connection.open()
+            try await waitUntil { !session.isChangingConfig }
+        }
+        await session.close()
+        #expect(session.queueError == nil)
+        let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.queueError == nil)
+        #expect(restored.queuedPrompts.map(\.text) == ["waiting"])
     }
 
     @Test func aPendingChangeIsAppliedOnceStopLeavesTheSessionIdle() async throws {

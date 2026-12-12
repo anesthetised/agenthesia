@@ -160,6 +160,7 @@ public struct TranscriptState: Equatable, Sendable {
     public private(set) var sequence: Int64 = 0
     public private(set) var queuedPrompts: [QueuedPrompt] = []
     public private(set) var queuePaused = false
+    public private(set) var queueError: SessionFailure?
     public private(set) var activeTurn: UUID?
     /// Who started the latest turn; the sidebar names it while the turn runs.
     public private(set) var turnOrigin = QueuedPrompt.Origin.user
@@ -250,6 +251,9 @@ public struct TranscriptState: Equatable, Sendable {
         } else if event.event.kind == SessionEvent.queueAppendedKind {
             let prompt = try JSONDecoder().decode(QueuedPrompt.self, from: event.event.payload)
             if !queuedPrompts.contains(where: { $0.id == prompt.id }) { queuedPrompts.append(prompt) }
+        } else if event.event.kind == QueueDrainFailure.kind {
+            let failure = try JSONDecoder().decode(QueueDrainFailure.self, from: event.event.payload)
+            queueError = SessionFailure(failure.details, summary: failure.summary)
         } else if event.event.kind == PullRequest.kind {
             let opened = try JSONDecoder().decode(PullRequest.self, from: event.event.payload)
             pullRequest = opened
@@ -303,6 +307,7 @@ public struct TranscriptState: Equatable, Sendable {
         case .queueChanged(let prompts): queuedPrompts = prompts
         case .queuePaused(let paused):
             queuePaused = paused
+            if !paused { queueError = nil }
             // Stop after the interrupted turn ended means the steering prompt was never sent.
             if paused, activeTurn == nil { steerPending = false }
         case .injectionPrepared(let prompts):

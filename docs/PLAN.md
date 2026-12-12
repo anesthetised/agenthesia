@@ -229,7 +229,18 @@ Progress:
   or dequeue, and Stop between reservation and execution, with both steering strategies. They compare live
   state with SQLite replay. Swift Testing also covers a snapshot without origins, a prompt with its origin and
   attachment, duplicate UUIDs, snapshot replacement, unknown versions and malformed prompts. No running-app check
-  or benchmark for this slice. Reply task IDs, submission and drain rules remain.
+  or benchmark for this slice.
+  The origin-aware submission path reports all four dispositions, keeps reply task IDs and drains one author
+  group at a time. Tests cover old session origins, interleaved drafts and deliveries, Send Whole Queue Now,
+  paused queues and parent steering during a concurrent permission, form or Stop.
+  #60 supplies the receiver's parent. #318 implements communication between sessions. Automatic send errors
+  share an append with the pause. Tests cover a rejected setting, repeated failure on Resume, disk failure,
+  clearing the restored reason on resume, and Stop or close before a user or session prompt reaches the agent.
+  A private app build ran MockAgent with a temporary home and
+  a nonactivating window in light and dark. In-process submissions and view captures checked Send with only a
+  held result, the user's turn before that result, Queue with a waiting draft, and the refusal banner after
+  a relaunch and Continue. Resume sent the waiting message and cleared the banner. No global input, keyboard
+  shortcuts, VoiceOver or system prompts were tested.
 - #355 (one log writer per session) landed in #426. `SessionLog` chains every append to a session's log; `SessionManager`
   keeps one per session id for the controller and its own appends (worktree outcomes, pull requests), and
   `SessionLibrary.record` is gone. A controller hands another writer's events to its transcript at once, reads events

@@ -383,8 +383,14 @@ the worktree point there. A draft that is a bare `/word` lists the matching comm
 `available_commands_update`; choosing one inserts `/name ` as text. `SessionController.submit(_:intent:)` owns the
 per-session prompt queue ([ADR-0010](adr/0010-prompt-queue-and-steering.md), [ADR-0021](adr/0021-prompt-queue-lifecycle.md);
 [behavior](behavior/queue.md)).
-Return sends when idle with an empty queue, clearing a retained empty pause; otherwise it queues the
-draft. A completed turn drains the queue as one prompt. Each addition writes `session.queueAppended`
+The composer keeps its throwing submit method. The overload `submit(_:intent:origin:)` returns `started`,
+`queued`, `held` while paused or `refused` with a reason. The turn signals `started` as it invokes the wire
+prompt. Stop or close before that point reports `held` once the prompt is back in the queue.
+A message the user did not send always waits while
+paused. Return on an idle session with only held messages sends the user's draft first and clears the pause.
+Each drain takes the longest prefix of user messages or of messages the user did not send. Send Whole Queue
+Now starts the first group, atomically appending any draft that belongs to a later group, and releases the rest.
+Each addition writes `session.queueAppended`
 ([ADR-0051](adr/0051-turns-between-sessions.md)), whose version 1 payload is one `QueuedPrompt`. Replay appends the
 prompt unless its UUID is already queued. A later snapshot (`queueChanged`, for edits, moves, removals and
 dequeue) replaces the queue. Older readers skip the new kind, so editing the queue after a downgrade can lose
@@ -392,10 +398,11 @@ additions since its last snapshot.
 Dequeue and one `promptMessage` event per message commit atomically;
 the messages retain their UUIDs, share a turn ID and display “sent together”, with a unique event
 sequence per transcript row. Each `QueuedPrompt` carries its `Origin` ([ADR-0049](adr/0049-built-in-agenthesia-mcp-server.md)):
-`user`, or `session(id, turnID)`, `delegation(taskID)`, `delivery(taskID)` and `task(taskID)` for turns that the app's
-tools start; `user` is left out of the stored JSON and is the default when the field is absent, so older logs decode
-unchanged. `Origin.wrapped` (pure) marks the content of any other origin as another agent session's before it goes to
-the agent, without naming that session; `Origin.label` names the source in the transcript and in the sidebar's reason,
+`user`, or `session(id, turnID, replyTaskID?)`, `delegation(taskID)`, `delivery(taskID)` and `task(taskID)` for turns
+that the app's tools start. The stored JSON omits `user`, the default when the field is absent. Older session
+origins decode without a reply task. `Origin.wrapped` (pure) marks the content of any other origin as another
+agent session's before it goes to the agent, without naming that session. `Origin.label` names the source in
+the transcript and in the sidebar's reason,
 resolved by `SessionManager.originLabel` from the sessions open in this launch. Up in an empty composer recalls the
 last entry for text editing without rebuilding its attachments. An open edit holds the queue:
 `SessionWindowModel.settleQueueEdit()`, run by `RootView` whenever `queueEdit` (the displayed controller, the entry and
@@ -414,6 +421,13 @@ saved history. A dispatch stopped before invoking the wire prompt returns its co
 messages to the queue by UUID and marks the original transcript rows “not sent”. Queue snapshots are
 built only after preceding lifecycle writes settle, so this compensation cannot overwrite later edits.
 
+Automatic sends after a turn, edit, merge or idle input share `scheduleDrain`. A failure to start the next turn
+records `queuePaused(true)` and `session.queueFailed` in one append. The latter stores the summary and details
+for the composer's failure banner. Older readers still pause. The reason survives Continue while entries remain,
+and `queuePaused(false)` clears it. A failed retry pauses again with the latest cause and leaves Resume available.
+A broken log cannot accept a second write, so the live controller keeps
+the cause in memory. Stop and close during admission do not create a queue error.
+
 An error response to `session/prompt` ends only that turn ([ADR-0027](adr/0027-recoverable-prompt-errors.md)).
 Core records the failed turn and queue pause before returning to idle, retaining the same process,
 connection and agent session. Pending permissions and forms are cancelled durably. The error stays
@@ -422,7 +436,10 @@ malformed responses and event-log failures still end the session. Saved history 
 after a recoverable error.
 
 Sending a nonempty draft now leaves the queue in place; with an empty or whitespace-only
-draft, it sends the whole queue ([ADR-0028](adr/0028-empty-draft-sends-queue.md)). Steering uses
+draft, it sends the whole queue ([ADR-0028](adr/0028-empty-draft-sends-queue.md)). A non-user steer can
+interrupt only the same still-running non-user turn, with no admitted permission request or form. The sender
+must match the controller's `parentSessionID`, supplied by the receiver's owner (nil until #60 sets it).
+Only a user's messages into a user's turn can use injection. Steering uses
 `AgentProfile.steering`: v1 interrupts, waits for the owned turn and cancel tasks to settle, and then starts the next turn; injection-capable connections implement
 `AgentConnection.inject(_:in:)` without ending the active turn. The default injection implementation
 fails explicitly and no current v1 adapter advertises it. Injection first records complete composed
@@ -1252,6 +1269,8 @@ agent process ──stdout──▶ JSONRPC.Connection ──▶ ACP v1 adapter 
    Once `performTurn` has recorded `finished` or `failed`, it clears the running turn id and reports a `TurnEnd` to
    `SessionManager.turnEnded` on the main actor, before waiting for a delayed cancel or draining the queue. It carries
    the session and turn ids, first prompt's origin, stop reason or error, and the last assistant message of that turn.
+   It also carries the reply task IDs of every message in the group sent to the agent. A turn stopped before
+   reaching the wire returns its prompts to the queue and reports no reply task IDs.
    Even a cancelled turn reports once. When steering or Stop breaks the connection, the active turn records the
    original failure before reporting it. A pending write refused because the session has failed leaves the log
    writable for this last event. A storage or replay error still stops writes and the manager hears the error in memory.

@@ -46,7 +46,7 @@ private final class Fixture: Sendable {
     }
 }
 
-private func rawUpdate(_ update: ACP.SessionUpdate, session: String = "s") throws -> Data {
+func rawUpdate(_ update: ACP.SessionUpdate, session: String = "s") throws -> Data {
     try JSONEncoder().encode(
         Message.notification(
             method: "session/update",

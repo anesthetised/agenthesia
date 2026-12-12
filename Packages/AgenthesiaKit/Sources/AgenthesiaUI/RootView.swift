@@ -360,7 +360,7 @@ public struct RootView: View {
             PermissionDock(session: session, maxHeight: 0.4 * height)
             if let error = model.errorMessage {
                 FailureBanner(error, offering: failureActions, perform: perform)
-            } else if let failure = session.configError {
+            } else if let failure = session.configError ?? session.queueError {
                 FailureBanner(failure, offering: failureActions, perform: perform)
             }
             if session.modeChangedDuringTurn {
@@ -484,7 +484,7 @@ public struct RootView: View {
                 turnActive: turnActive,
                 hasDraft: hasDraft,
                 editingQueued: model.composer.editingQueueID != nil,
-                idleWithEmptyQueue: session.status == .idle && session.queuedPrompts.isEmpty,
+                idleWithEmptyQueue: session.canSendDraftImmediately,
                 answering: form?.isLast
             )
             let disabled =

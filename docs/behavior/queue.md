@@ -9,8 +9,9 @@ The composer itself is described in [composer.md](composer.md).
 
 ## Send and Queue
 
-- Return sends the draft immediately when the session is idle and the queue is empty; otherwise it adds the draft to
-  the end of the queue. ⇧Return and ⌥Return insert a line break.
+- Return sends the draft immediately when the session is idle and the queue is empty or contains only held
+  messages from other sources. Otherwise it adds the draft to the end of the queue. ⇧Return and ⌥Return insert a
+  line break.
 - **Return never queues while an input form waits.** The turn waits for the form, so a queued message would wait for a
   turn that cannot end. While a form is docked in the composer ([composer.md](composer.md#docked-questions)), Return
   answers it and the draft is set aside until the form is answered, declined or cancelled.
@@ -20,10 +21,14 @@ The composer itself is described in [composer.md](composer.md).
   the agent is ready (Return)`, `Save the queued message (Return)`, `Stop the current turn (⌘.)`.
 - Send and Queue are disabled for an empty draft. A draft is empty when it has no attachments and its text is only
   whitespace. Send, Queue and the Send options items are also disabled while a config option change is being confirmed.
-- When a turn ends normally, all queued messages go to the agent together as one prompt. The transcript shows them as
-  separate messages captioned `sent together`. Settings picked during the turn are applied first; they belong to the
-  session, not to a queued message.
-  *Why:* the agent sees every follow-up at once instead of answering them one turn at a time.
+- When a turn ends normally, the next prompt contains the consecutive entries at the front of the queue that
+  belong together. The user's drafts go together. Messages from other sessions, deliveries and background task
+  results go together in a separate turn ([ADR-0051](../adr/0051-turns-between-sessions.md)). The transcript
+  shows each message separately, captioned `sent together` when it shares a turn. Settings picked during the turn
+  are applied first.
+- A message from another session can interrupt a running turn only if it comes from the receiver's parent,
+  the user did not start the turn and no permission request or input form is waiting. Otherwise the message
+  queues. A paused queue holds these messages even if it was empty.
 
 ## Send options and steering
 
@@ -41,7 +46,9 @@ sends the queue ([ADR-0028](../adr/0028-empty-draft-sends-queue.md)):
   `Send Queue Now (Interrupts Turn)`.
 - Both send items are disabled when there is neither a draft nor a queued message, while a queued message is edited,
   and while an input form is docked.
-  Both work while the queue is paused.
+  Both work while the queue is paused. Sending the whole queue starts the first group and releases the rest
+  in order, one group per turn. A draft belonging to a later group is saved at the end of the queue when the
+  first group starts.
 - Sending now while a turn runs is steering. Every agent today is steered by interrupting: the running turn is
   cancelled and ends with a plain hairline, and the new prompt, labelled `↪ Steer` above its bubble
   ([transcript.md](transcript.md#interruptions-and-errors)), starts once the cancellation has settled.
@@ -111,6 +118,11 @@ captioned `not sent`.
   ([ADR-0051](../adr/0051-turns-between-sessions.md)). A repeated addition of the same message ID leaves the
   existing entry in place. Edits and sends keep messages added while they wait. Older versions skip individual
   additions, so editing the queue after a downgrade can lose messages.
+- If the next queued turn cannot start automatically, the queue pauses and a banner above the composer says
+  why. The reason stays with the paused queue through a relaunch and Continue. Resuming or sending the queue
+  clears it. If Resume fails again, the queue pauses with the new reason and Resume stays available.
+  If history itself could not be written, the live session shows the error and the last saved queue
+  stays on disk. Stop and closing the session while waiting do not count as delivery errors.
 - After a prompt error the session stays live and idle: same agent process, connection and workspace. The failed prompt
   stays in the transcript and is not put back in the queue or retried. Remaining entries stay queued and paused.
 - If Stop or sending a steering prompt breaks the connection, the saved turn shows the original error on Continue.
@@ -121,8 +133,9 @@ captioned `not sent`.
   queue, also when that queue is empty.
 - An empty queue never holds back a fresh prompt: after Stop, an error or Continue, Return on an idle session with an
   empty queue sends immediately and clears the pause ([ADR-0029](../adr/0029-empty-queue-recovery.md)).
-- With entries still queued and paused, Return queues the new draft behind them. Sending a draft now leaves them paused;
-  sending the last queued entry now (Send Queue Now, Send Whole Queue Now) clears the pause.
+- With the user's own messages still queued and paused, Return queues the new draft behind them. Sending a
+  draft now leaves them paused. When only messages from other sources are held, a fresh draft releases the
+  pause and those messages wait for the user's turn to end. Sending the whole queue clears the pause.
 - A saved session opens read-only, with the Continue card in place of the composer. Its retained queue shows above the
   card, read-only, captioned `Queued · sent after Continue`, without edit, move or delete buttons; it is read from the
   session's history, and a session that cannot continue (merged, discarded) does not show it. After
@@ -133,6 +146,8 @@ captioned `not sent`.
 
 ## Changes
 
+- 2026-12-12, #357: group messages by author, hold incoming messages while paused and limit steering to the
+  parent when the user is uninvolved. Show and restore the reason an automatic send failed.
 - 2026-12-12, #356. Continue keeps the reason a steering send or Stop failed during a turn.
 - 2026-12-12, #357: the live queue records one addition per message and keeps concurrent additions across edits and sends.
 - 2026-12-12, #357: recovery includes individual additions after the last saved queue.

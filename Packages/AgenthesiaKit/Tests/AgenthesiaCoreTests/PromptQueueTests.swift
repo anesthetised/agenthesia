@@ -100,7 +100,8 @@ private actor QueueGate {
 
 @MainActor @Suite(.timeLimit(.minutes(1))) struct PromptQueueTests {
     private func live(
-        strategy: ACP.SteeringStrategy = .interruptAndSend
+        strategy: ACP.SteeringStrategy = .interruptAndSend,
+        parent: UUID? = nil
     ) async throws -> (SessionController, QueueConnection, PersistenceStore, URL) {
         let directory = FileManager.default.temporaryDirectory.appending(path: "queue-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -111,7 +112,9 @@ private actor QueueGate {
         try await store.createAgentInstall(agent)
         let session = SessionController(
             session: .init(projectID: project.id, agentInstallID: agent.id, workingDirectory: directory.path),
-            store: store
+            store: store,
+            log: nil,
+            parentSessionID: parent
         )
         let connection = QueueConnection(strategy: strategy)
         try await session.start(connection: connection, client: .init(name: "test", version: "1"))
@@ -127,6 +130,243 @@ private actor QueueGate {
             continuation.yield(end)
         }
         return stream.makeAsyncIterator()
+    }
+
+    @Test func theSenderLearnsWhetherTheMessageStartedQueuedWasHeldOrRefused() async throws {
+        let (session, connection, store, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = QueuedPrompt.Origin.session(id: UUID(), turnID: UUID())
+        let work = [ACP.ContentBlock(text: "work")]
+        #expect(await session.submit([], origin: source) == .refused("The message is empty."))
+        #expect(await session.submit(work, origin: source) == .started)
+        await connection.waitForPrompts(1)
+        #expect(await connection.prompts == [source.wrapped(work)])
+        #expect(await session.submit(work, origin: .user) == .queued)
+        #expect(
+            await session.submit(work, intent: .allNow, origin: source)
+                == .refused("Only the user can send the whole queue.")
+        )
+        #expect(await connection.cancellationCount == 0)
+        try await session.stop()
+        try await waitUntil { session.status == .idle }
+        try await session.removeQueuedPrompt(try #require(session.queuedPrompts.first).id)
+        #expect(await session.submit(work, intent: .now, origin: source) == .held)
+        #expect(session.queuedPrompts.map(\.origin) == [source])
+        #expect(session.queuePaused && session.status == .idle)
+        let saved = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(saved.queuedPrompts == session.queuedPrompts)
+        try await session.submit([.init(text: "release")])
+        await connection.waitForPrompts(2)
+        #expect(!session.queuePaused && !session.transcript.queuePaused)
+        #expect(await connection.prompts.last == [.init(text: "release")])
+        await connection.finish(.endTurn)
+        await connection.waitForPrompts(3)
+        #expect(await connection.prompts.last == source.wrapped(work))
+        await session.close()
+        #expect(await session.submit(work, origin: source) == .refused("The session cannot accept a message now."))
+        await #expect(throws: SessionController.SessionError.invalidState) { try await session.submit(work) }
+    }
+
+    @Test(arguments: ["automatic", "paused", "inject"])
+    func aMixedQueueDrainsOneAuthorAtATime(scenario: String) async throws {
+        let sendAll = scenario != "automatic"
+        let (session, connection, store, directory) = try await live(
+            strategy: scenario == "inject" ? .inject : .interruptAndSend
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
+        let replyA = UUID()
+        let replyB = UUID()
+        let first = QueuedPrompt.Origin.session(id: UUID(), turnID: UUID(), replyTaskID: replyA)
+        let second = QueuedPrompt.Origin.session(id: UUID(), turnID: UUID(), replyTaskID: replyB)
+        let result = QueuedPrompt.Origin.delivery(taskID: UUID())
+        try await session.submit([.init(text: "start")])
+        await connection.waitForPrompts(1)
+        for (text, origin) in [("A", first), ("result", result), ("B", second), ("user", .user), ("last", result)] {
+            #expect(await session.submit([.init(text: text)], origin: origin) == .queued)
+        }
+        let queued = session.queuedPrompts
+        if scenario == "paused" {
+            try await session.stop()
+            try await waitUntil { session.status == .idle }
+        }
+        if sendAll {
+            #expect(await session.submit([.init(text: "draft")], intent: .allNow, origin: .user) == .queued)
+            #expect(await connection.injections.isEmpty)
+        } else {
+            await connection.finish(.endTurn)
+        }
+        await connection.waitForPrompts(2)
+        #expect(await connection.prompts.last == queued.prefix(3).flatMap { $0.origin.wrapped($0.content) })
+        let initial = try #require(await ends.next(isolation: #isolation))
+        #expect(initial.replyTaskIDs.isEmpty)
+        try await waitUntil { session.transcript.turnOrigin == first }
+        #expect(session.transcript.items.compactMap(\.message).suffix(3).allSatisfy { $0.sentTogether })
+        #expect(!session.queuePaused)
+        let saved = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(saved.queuedPrompts.map(\.text) == (sendAll ? ["user", "last", "draft"] : ["user", "last"]))
+        #expect(saved.transcript == session.transcript)
+        let id = try #require(session.session.agentSessionID)
+        let update = ACP.SessionUpdate.agentMessageChunk(.init(content: .init(text: "Both")))
+        await session.sessionUpdate(update, in: id, rawNotification: try rawUpdate(update, session: id))
+        await connection.finish(.endTurn)
+        let end = try #require(await ends.next(isolation: #isolation))
+        #expect(end.replyTaskIDs == [replyA, replyB])
+        #expect(end.lastAgentMessage == "Both")
+        await connection.waitForPrompts(3)
+        #expect(await connection.prompts.last == [.init(text: "user")])
+        await connection.finish(.endTurn)
+        await connection.waitForPrompts(4)
+        #expect(await connection.prompts.last == result.wrapped([.init(text: "last")]))
+        if sendAll {
+            await connection.finish(.endTurn)
+            await connection.waitForPrompts(5)
+            #expect(await connection.prompts.last == [.init(text: "draft")])
+        }
+        try await waitUntil { session.queuedPrompts.isEmpty }
+        await session.close()
+    }
+
+    @Test(arguments: ["parent", "unknown", "peer", "user", "permission", "input", "stop"])
+    func onlyTheParentCanSteerAnUnattendedAgentTurn(scenario: String) async throws {
+        let parent = UUID()
+        let (session, connection, _, directory) = try await live(parent: scenario == "unknown" ? nil : parent)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let initial: QueuedPrompt.Origin = scenario == "user" ? .user : .delegation(taskID: UUID())
+        #expect(await session.submit([.init(text: "work")], origin: initial) == .started)
+        await connection.waitForPrompts(1)
+        let sender = QueuedPrompt.Origin.session(id: scenario == "peer" ? UUID() : parent, turnID: UUID())
+        let work = [ACP.ContentBlock(text: "steer")]
+        let gate = QueueGate()
+        let barrier = session.log.run { await gate.suspend() }
+        await gate.waitUntilEntered()
+        var entered = false
+        let steering = Task {
+            entered = true
+            return await session.submit(work, intent: .now, origin: sender)
+        }
+        try await waitUntil { entered }
+        let id = try #require(session.session.agentSessionID)
+        let permission =
+            scenario == "permission"
+            ? Task {
+                await session.requestPermission(
+                    for: .init(toolCallId: "write"),
+                    options: [.init(optionId: "allow", name: "Allow", kind: .allowOnce)],
+                    in: id
+                )
+            } : nil
+        let input =
+            scenario == "input"
+            ? Task {
+                await session.requestInput(
+                    .init(message: "Name", mode: .form(.init(properties: [:])), scope: .session(id, toolCallId: nil))
+                )
+            } : nil
+        let stop = scenario == "stop" ? Task { try await session.stop() } : nil
+        if permission != nil || input != nil || stop != nil { try await waitUntil { session.log.tail != barrier } }
+        await gate.open()
+        let disposition = await steering.value
+        try await stop?.value
+        if scenario == "parent" {
+            #expect(disposition == .started)
+            #expect(await connection.cancellationCount == 1)
+            await connection.waitForPrompts(2)
+            #expect(await connection.prompts.last == sender.wrapped(work))
+            #expect(session.transcript.turnOrigin == sender)
+        } else {
+            #expect(disposition == (stop == nil ? .queued : .held))
+            #expect(session.queuedPrompts.map(\.origin) == [sender])
+            #expect(await connection.cancellationCount == (stop == nil ? 0 : 1))
+            #expect(await connection.prompts.count == 1)
+        }
+        if let permission {
+            let request = try #require(session.pendingPermissions.first)
+            #expect(session.answerPermission(request.id, with: "allow"))
+            #expect(await permission.value == .selected("allow"))
+        }
+        if let input {
+            let request = try #require(session.pendingInputs.first)
+            #expect(session.answerInput(request.id, with: .init(action: .decline)))
+            #expect(await input.value.action == .decline)
+        }
+        await session.close()
+    }
+
+    @Test func anIdleFormHoldsAnIncomingMessageUntilTheUserAnswers() async throws {
+        let (session, connection, _, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let id = try #require(session.session.agentSessionID)
+        let input = Task {
+            await session.requestInput(
+                .init(message: "Name", mode: .form(.init(properties: [:])), scope: .session(id, toolCallId: nil))
+            )
+        }
+        try await waitUntil { !session.pendingInputs.isEmpty }
+        let request = try #require(session.pendingInputs.first)
+        let origin = QueuedPrompt.Origin.delivery(taskID: UUID())
+        let content = [ACP.ContentBlock(text: "result")]
+        #expect(await session.submit(content, origin: origin) == .queued)
+        #expect(session.status == .idle)
+        #expect(session.answerInput(request.id, with: .init(action: .decline)))
+        #expect(await input.value.action == .decline)
+        await connection.waitForPrompts(1)
+        #expect(await connection.prompts == [origin.wrapped(content)])
+        await session.close()
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func aPromptStoppedOrClosedBeforeTransmissionReportsHeld(user: Bool, close: Bool) async throws {
+        let (session, connection, store, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
+        let gate = QueueGate()
+        session.appendEvents = { events, id in
+            await gate.suspend()
+            return try await store.append(events, to: id)
+        }
+        let origin: QueuedPrompt.Origin = user ? .user : .session(id: UUID(), turnID: UUID(), replyTaskID: UUID())
+        let submission = Task { await session.submit([.init(text: "waiting")], origin: origin) }
+        await gate.waitUntilEntered()
+        session.appendEvents = { try await store.append($0, to: $1) }
+        let stop = Task {
+            if close { await session.close() } else { try await session.stop() }
+        }
+        try await waitUntil { session.status == (close ? .closed : .stopping) }
+        await gate.open()
+        try await stop.value
+        #expect(await submission.value == .held)
+        let end = try #require(await ends.next(isolation: #isolation))
+        #expect(end.replyTaskIDs.isEmpty)
+        #expect(session.queuedPrompts.map(\.origin) == [origin])
+        #expect(await connection.prompts.isEmpty)
+        await session.close()
+        let saved = try await SessionController.restore(id: session.session.id, store: store)
+        let prompt = try #require(saved.queuedPrompts.first)
+        #expect(saved.queuedPrompts == session.queuedPrompts && prompt.text == "waiting")
+        #expect(saved.transcript.items.compactMap(\.message).last?.localPromptID == prompt.id)
+    }
+
+    @Test func stopDuringAParentSteerHoldsTheMessage() async throws {
+        let parent = UUID()
+        let (session, connection, store, directory) = try await live(parent: parent)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let origin = QueuedPrompt.Origin.session(id: parent, turnID: UUID(), replyTaskID: UUID())
+        let work = [ACP.ContentBlock(text: "work")]
+        #expect(await session.submit(work, origin: origin) == .started)
+        await connection.waitForPrompts(1)
+        let gate = QueueGate()
+        await connection.suspendCancellation(on: gate)
+        let steering = Task { await session.submit([.init(text: "later")], intent: .now, origin: origin) }
+        await gate.waitUntilEntered()
+        try await session.stop()
+        await gate.open()
+        #expect(await steering.value == .held)
+        #expect(session.status == .idle && session.queuePaused)
+        let saved = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(saved.queuedPrompts.map(\.origin) == [origin])
+        #expect(await connection.prompts.count == 1)
+        await session.close()
     }
 
     @Test(arguments: [false, true]) func emptyQueueAllowsFreshReturnAfterErrorOrContinue(reopen: Bool) async throws {
@@ -872,7 +1112,12 @@ private actor QueueGate {
             await connection.finish(.endTurn)
         }
         while session.status != .failed { await Task.yield() }
+        if !paused {
+            try await waitUntil { session.queueError != nil }
+            #expect(session.queueError?.details == String(describing: QueueFailure()))
+        }
         let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.queueError == nil)
         #expect(session.queuePaused && restored.queuePaused)
         let events = try await store.events(in: session.session.id)
         let committedUnpause = try events.contains(where: {

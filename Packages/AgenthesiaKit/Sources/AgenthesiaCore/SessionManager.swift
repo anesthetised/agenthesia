@@ -108,7 +108,7 @@ public final class SessionManager {
     // ponytail: only sessions open in this launch are named; a saved source reads `From another session` until
     // history keeps agent names at hand.
     public func originLabel(_ origin: QueuedPrompt.Origin) -> String? {
-        guard case .session(let id, _) = origin, let source = owners.last(where: { $0.sessionID == id }) else {
+        guard case .session(let id, _, _) = origin, let source = owners.last(where: { $0.sessionID == id }) else {
             return origin.label(title: nil, agent: nil)
         }
         return origin.label(title: (source.controller?.session ?? source.resuming)?.title, agent: source.agentName)

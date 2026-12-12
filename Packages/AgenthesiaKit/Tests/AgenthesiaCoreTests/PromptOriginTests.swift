@@ -37,6 +37,14 @@ import Testing
         #expect(try JSONDecoder().decode(QueuedPrompt.self, from: JSONEncoder().encode(prompt)) == prompt)
     }
 
+    @Test func aSessionOriginWithoutAReplyTaskStillDecodes() throws {
+        let json = """
+            {"session":{"id":"\(id)","turnID":"\(id)"}}
+            """
+        let origin = try JSONDecoder().decode(QueuedPrompt.Origin.self, from: Data(json.utf8))
+        #expect(origin == .session(id: id, turnID: id))
+    }
+
     @Test func eachOriginHasItsLabel() {
         let session = QueuedPrompt.Origin.session(id: id, turnID: id)
         #expect(QueuedPrompt.Origin.user.label(title: "Fix", agent: "Codex") == nil)

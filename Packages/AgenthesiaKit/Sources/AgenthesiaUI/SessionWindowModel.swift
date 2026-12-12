@@ -797,7 +797,10 @@ import os
     }
     func resumeQueue() async {
         guard canResumeQueue, let session = owner?.controller else { return }
-        do { try await session.resumeQueue() } catch { errorMessage = error.localizedDescription }
+        do { try await session.resumeQueue() } catch {
+            // The shared queue banner already has the reason and clears it when a later retry succeeds.
+            if session.queueError == nil { errorMessage = error.localizedDescription }
+        }
     }
 
     /// Counts what would be lost and asks for confirmation.

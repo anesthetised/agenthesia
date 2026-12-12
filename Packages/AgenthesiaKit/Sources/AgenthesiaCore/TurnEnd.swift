@@ -16,6 +16,8 @@ struct TurnEnd: Equatable, Sendable {
     let turnID: UUID
     /// Who sent the turn's first prompt.
     let origin: QueuedPrompt.Origin
+    /// Every reply requested in the group shares the turn's last agent message. A pre-wire Stop leaves them queued.
+    let replyTaskIDs: Set<UUID>
     let reason: Reason
     /// The text of the turn's last agent message, which is a delegated task's result (ADR-0051).
     let lastAgentMessage: String?

@@ -67,9 +67,15 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     /// A merge is committing the worktree; no turn starts meanwhile (ADR-0032).
     public private(set) var isMerging = false
     public enum SubmissionIntent: Equatable, Sendable { case whenReady, now, allNow }
+    public enum Disposition: Equatable, Sendable {
+        case started, queued, held, refused(String)
+    }
 
     public var queuedPrompts: [QueuedPrompt] { transcript.queuedPrompts }
     public private(set) var queuePaused = false
+    /// A failed log cannot safely record a second write. Keep its cause for the live banner.
+    private var unrecordedDrainError: SessionFailure?
+    public var queueError: SessionFailure? { unrecordedDrainError ?? transcript.queueError }
     /// Queued messages open for editing in windows (#390). While any is open, no turn's end drains the queue; closing
     /// the last one drains it as that would have. Not stored: an edit lives only as long as its window.
     public private(set) var queueEdits = 0
@@ -119,6 +125,8 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     @ObservationIgnored var startupTimeout = AgentLaunch.timeout
     private var failure: (any Error)?
     @ObservationIgnored private let store: PersistenceStore
+    /// Supplied by the receiver's owner. An unknown parent never has steering rights.
+    private let parentSessionID: UUID?
     /// The session's append chain, shared with the other writers of its log (#355).
     @ObservationIgnored let log: SessionLog
     @ObservationIgnored private var connection: (any ACP.AgentConnection)?
@@ -174,10 +182,12 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         session: SessionRecord,
         store: PersistenceStore,
         log: SessionLog?,
+        parentSessionID: UUID? = nil,
         additionalDirectories: [String] = [],
         configHints: [ACP.ConfigOption] = []
     ) {
         self.session = session
+        self.parentSessionID = parentSessionID
         self.store = store
         self.log = log ?? SessionLog(sessionID: session.id, store: store)
         self.additionalDirectories = additionalDirectories
@@ -454,7 +464,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
 
     /// Applies the pending changes once the turn has ended; each stays shown until the agent's answer is recorded. A
     /// refusal drops the change, pauses the queue and says why, so the next prompt does not go out with the old settings.
-    private func applyPendingConfig() async throws {
+    private func applyPendingConfig(draining: Bool = false) async throws {
         guard status == .idle, !pendingConfig.isEmpty else { return }
         var refused: [(name: String, error: any Error)] = []
         for option in reduced.configOptions {
@@ -469,35 +479,70 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         // Options the agent no longer lists.
         pendingConfig = [:]
         guard !refused.isEmpty else { return }
-        if !queuePaused {
-            queuePaused = true
-            try await record([try SessionEvent.queuePaused(true).storedEvent()])
-            publishTranscript()
-        }
-        configError = SessionFailure(
+        let failure = SessionFailure(
             refused.map { String(describing: $0.error) }.joined(separator: "\n"),
             summary: "The agent refused \(refused.map(\.name).joined(separator: ", ")); the queue is paused."
         )
+        if !queuePaused { try await pauseQueue(draining ? failure : nil) }
+        configError = failure
         throw SessionError.configRefused
     }
 
-    /// Accepts a composed message without making the caller own the wire turn.
+    /// Accepts a composed message without making the caller own the wire turn. The composer keeps its draft on error.
     public func submit(_ content: [ACP.ContentBlock], intent: SubmissionIntent = .whenReady) async throws {
+        _ = try await accept(content, intent: intent, origin: .user)
+    }
+
+    /// Reports whether the receiver started a turn, saved the message for later, or could not accept it (ADR-0051).
+    public func submit(
+        _ content: [ACP.ContentBlock],
+        intent: SubmissionIntent = .whenReady,
+        origin: QueuedPrompt.Origin
+    ) async -> Disposition {
+        do {
+            return try await accept(content, intent: intent, origin: origin)
+        } catch SessionError.emptyPrompt {
+            return .refused("The message is empty.")
+        } catch SessionError.invalidState {
+            return .refused("The session cannot accept a message now.")
+        } catch {
+            return .refused(String(describing: error))
+        }
+    }
+
+    private func accept(
+        _ content: [ACP.ContentBlock],
+        intent: SubmissionIntent,
+        origin: QueuedPrompt.Origin
+    ) async throws -> Disposition {
         try Task.checkCancellation()
-        let intent = intent == .now && (try? Self.validate(content)) == nil ? .allNow : intent
         let generation = stopGeneration
+        let target = turnID
+        let user = origin == .user
+        if !user, intent == .allNow { return .refused("Only the user can send the whole queue.") }
+        let intent = user && intent == .now && (try? Self.validate(content)) == nil ? .allNow : intent
         if intent != .allNow { try Self.validate(content) }
+        var disposition = Disposition.started
         try await coordinateQueue {
             await self.log.settled()
             guard [.idle, .running, .stopping].contains(self.status) else { throw SessionError.invalidState }
+            if !user {
+                let prompt = QueuedPrompt(content: content, origin: origin)
+                disposition = try await self.acceptAgentPrompt(
+                    prompt,
+                    intent: intent,
+                    target: target,
+                    generation: generation
+                )
+                return
+            }
             if intent != .whenReady, self.stopGeneration != generation { throw SessionError.invalidState }
             if intent == .whenReady {
                 let prompt = QueuedPrompt(content: content)
-                if self.status == .idle, self.reduced.queuedPrompts.isEmpty, self.stopGeneration == generation {
-                    try await self.dispatch([prompt], removingQueued: false)
+                if self.canSendDraftImmediately, self.stopGeneration == generation {
+                    disposition = try await self.dispatch([prompt], removingQueued: false)
                 } else {
-                    try await self.record([SessionEvent.queueAppended(prompt)])
-                    self.publishTranscript()
+                    disposition = try await self.appendPrompt(prompt)
                 }
                 return
             }
@@ -508,11 +553,14 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             self.steering = true
             defer { self.steering = false }
             if self.status == .running, self.promptStarted, self.profile?.steering == .inject,
+                self.reduced.turnOrigin == .user, prompts.allSatisfy({ $0.origin == .user }),
                 let connection = self.connection, let agentID = self.session.agentSessionID, let turnID = self.turnID
             {
                 let task = Task {
                     // Keep the complete draft durable without claiming it was delivered or dequeuing anything.
                     try await self.record([try SessionEvent.injectionPrepared(prompts).storedEvent()])
+                    // Close keeps a prepared draft in the journal. No wire request has started here.
+                    if self.status == .closed { return false }
                     guard self.stopGeneration == generation, self.status == .running else { throw CancellationError() }
                     guard self.turnID == turnID, self.promptStarted else { return false }
                     try await connection.inject(prompts.flatMap { $0.origin.wrapped($0.content) }, in: agentID)
@@ -532,16 +580,24 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                 do { inserted = try await task.value } catch {
                     self.injectionTask = nil
                     self.publishTranscript()
-                    if error is CancellationError, self.stopGeneration != generation { return }
+                    if error is CancellationError, self.stopGeneration != generation {
+                        disposition = .held
+                        return
+                    }
                     throw await self.fail(error)
                 }
                 self.injectionTask = nil
                 self.publishTranscript()
                 if inserted { return }
-                // The prior wire turn ended while the preparation was committed. Send a fresh turn.
-                try await self.waitForTurn()
-                guard self.status == .idle, self.stopGeneration == generation else { throw SessionError.invalidState }
-                try await self.dispatch(prompts, removingQueued: true)
+                // The prior wire turn ended while the preparation was committed. A deliberate close may
+                // cancel that turn before or during this wait; the unsent draft stays in the saved queue.
+                do { try await self.waitForTurn() } catch is CancellationError where self.status == .closed {}
+                if self.status == .closed || self.stopGeneration != generation {
+                    disposition = .held
+                    return
+                }
+                guard self.status == .idle else { throw SessionError.invalidState }
+                disposition = try await self.dispatch(prompts, removingQueued: true)
                 return
             }
             if self.status == .running { try await self.requestStop(interrupted: true) }
@@ -552,8 +608,68 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                 prompts = self.reduced.queuedPrompts
                 if let draft { prompts.append(draft) }
             }
-            try await self.dispatch(prompts, removingQueued: intent == .allNow)
+            guard !prompts.isEmpty else { throw SessionError.emptyPrompt }
+            let group = self.firstGroup(prompts)
+            let more = group.count < prompts.count
+            // A mixed Send Whole Queue Now admits the first group and saves the draft behind the rest atomically.
+            disposition = try await self.dispatch(
+                group,
+                removingQueued: intent == .allNow,
+                appending: more ? draft : nil,
+                resumeFollowingGroups: more
+            )
+            if more, draft != nil, disposition == .started { disposition = .queued }
         }
+        return disposition
+    }
+
+    /// Only held entries from other sessions leave Return free to start the user's own turn.
+    public var canSendDraftImmediately: Bool {
+        status == .idle && (queuedPrompts.isEmpty || (queuePaused && !queuedPrompts.contains { $0.origin == .user }))
+    }
+
+    private func appendPrompt(_ prompt: QueuedPrompt) async throws -> Disposition {
+        try await record([SessionEvent.queueAppended(prompt)])
+        publishTranscript()
+        return queuePaused ? .held : .queued
+    }
+
+    private func acceptAgentPrompt(
+        _ prompt: QueuedPrompt,
+        intent: SubmissionIntent,
+        target: UUID?,
+        generation: Int
+    ) async throws -> Disposition {
+        guard !queuePaused, generation == stopGeneration else { return try await appendPrompt(prompt) }
+        let interrupt = status == .running && intent == .now && promptStarted && turnID == target
+        if interrupt {
+            // Check admitted requests, including those still being written. Reserve stopping without yielding.
+            guard case .session(let source, _, _) = prompt.origin, source == parentSessionID,
+                reduced.turnOrigin != .user, permissions.isEmpty, inputs.isEmpty
+            else { return try await appendPrompt(prompt) }
+        } else if status != .idle || !reduced.queuedPrompts.isEmpty || isMerging || !inputs.isEmpty {
+            return try await appendPrompt(prompt)
+        }
+        steering = interrupt
+        defer { steering = false }
+        if interrupt {
+            try await requestStop(interrupted: true)
+            try await waitForTurn()
+            guard status == .idle else { throw SessionError.invalidState }
+            if queuePaused || generation != stopGeneration || !inputs.isEmpty { return try await appendPrompt(prompt) }
+        }
+        do {
+            return try await dispatch([prompt], removingQueued: false)
+        } catch let error as SessionError where status == .idle && (error == .invalidState || error == .configRefused) {
+            // Stop, a form, a refused setting or a merge may have arrived during config confirmation.
+            return try await appendPrompt(prompt)
+        }
+    }
+
+    /// A user message and a message the user did not send must never share a turn.
+    private func firstGroup(_ prompts: [QueuedPrompt]) -> [QueuedPrompt] {
+        let user = prompts.first?.origin == .user
+        return Array(prompts.prefix { ($0.origin == .user) == user })
     }
 
     /// Edits only the text, retaining all attachment blocks and the message identity.
@@ -575,7 +691,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         guard queueEdits > 0 else { return }
         queueEdits -= 1
         if queueEdits == 0, status == .idle, !queuePaused, !steering {
-            Task { try? await self.coordinateQueue { try await self.drainQueue() } }
+            scheduleDrain()
         }
     }
 
@@ -601,7 +717,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             self.queuePaused = false
             self.configError = nil
             self.publishTranscript()
-            if self.status == .idle { try await self.drainQueue() }
+            if self.status == .idle { try await self.drainQueue(send: true, manual: true) }
         }
     }
 
@@ -640,7 +756,9 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         turnID: UUID,
         startsTurn: Bool,
         removingQueued: Bool,
-        resumeEmptyQueue: Bool
+        resumeEmptyQueue: Bool,
+        appending draft: QueuedPrompt? = nil,
+        resumeFollowingGroups: Bool = false
     ) throws -> [NewEvent] {
         var events: [NewEvent] = []
         let ids = Set(prompts.map(\.id))
@@ -648,6 +766,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         if removingQueued {
             events.append(try SessionEvent.queueChanged(remaining).storedEvent())
         }
+        if let draft { events.append(try SessionEvent.queueAppended(draft)) }
         for (index, prompt) in prompts.enumerated() {
             events.append(
                 try SessionEvent.promptMessage(
@@ -658,7 +777,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                 ).storedEvent()
             )
         }
-        if resumeEmptyQueue, queuePaused, remaining.isEmpty {
+        if resumeEmptyQueue, queuePaused, resumeFollowingGroups || !remaining.contains(where: { $0.origin == .user }) {
             events.append(try SessionEvent.queuePaused(false).storedEvent())
             // Like Stop's pause, publish before the write; a newer Stop must win while it is pending.
             queuePaused = false
@@ -668,33 +787,45 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         return events
     }
 
-    private func dispatch(_ prompts: [QueuedPrompt], removingQueued: Bool) async throws {
+    private func dispatch(
+        _ prompts: [QueuedPrompt],
+        removingQueued: Bool,
+        appending draft: QueuedPrompt? = nil,
+        resumeFollowingGroups: Bool = false
+    ) async throws -> Disposition {
         let generation = stopGeneration
         try await applyPendingConfig()
         // A new turn never overtakes a change in flight (ADR-0019), also a mode change made during the last turn.
         while let task = configTask { _ = await task.result }
         guard status == .idle, !isMerging, !isChangingConfig, stopGeneration == generation,
+            prompts.first?.origin == .user || inputs.isEmpty,
             let connection, let agentID = session.agentSessionID
         else { throw SessionError.invalidState }
         let id = UUID()
-        let (_, committed) = startTurn(
-            id: id,
-            content: prompts.flatMap { $0.origin.wrapped($0.content) },
-            events: {
-                try self.promptEvents(
-                    prompts,
-                    turnID: id,
-                    startsTurn: true,
-                    removingQueued: removingQueued,
-                    resumeEmptyQueue: self.stopGeneration == generation
-                )
-            },
-            connection: connection,
-            agentID: agentID,
-            unsentPrompts: prompts
-        )
-        do { try await committed.value } catch { throw await fail(error) }
+        // Only performTurn knows whether Stop or close overtook the initial write.
+        let result: Disposition = try await withCheckedThrowingContinuation { admission in
+            startTurn(
+                id: id,
+                content: prompts.flatMap { $0.origin.wrapped($0.content) },
+                events: {
+                    try self.promptEvents(
+                        prompts,
+                        turnID: id,
+                        startsTurn: true,
+                        removingQueued: removingQueued,
+                        resumeEmptyQueue: self.stopGeneration == generation,
+                        appending: draft,
+                        resumeFollowingGroups: resumeFollowingGroups
+                    )
+                },
+                connection: connection,
+                agentID: agentID,
+                unsentPrompts: prompts,
+                admission: admission
+            )
+        }
         publishTranscript()
+        return result
     }
 
     /// Reserves the idle session for a merge (ADR-0032): refused while a turn runs or queued prompts wait to be
@@ -714,18 +845,59 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         isMerging = false
         // A queue resumed during the merge drains now.
         if status == .idle, !queuePaused, !steering {
-            Task { try? await self.coordinateQueue { try await self.drainQueue() } }
+            scheduleDrain()
         }
     }
 
-    private func drainQueue() async throws {
+    private func pauseQueue(_ failure: SessionFailure?) async throws {
+        queuePaused = true
+        var events = [try SessionEvent.queuePaused(true).storedEvent()]
+        if let failure { events.append(try QueueDrainFailure(failure).storedEvent()) }
+        try await record(events)
+        publishTranscript()
+    }
+
+    private func scheduleDrain(send: Bool = true) {
+        Task {
+            do {
+                try await self.coordinateQueue { try await self.drainQueue(send: send) }
+            } catch { await self.fail(error) }
+        }
+    }
+
+    /// A settings change still applies after Stop, even though the session must not send another prompt.
+    private func drainQueue(send: Bool, manual: Bool = false) async throws {
+        let draining = send && !queuePaused && !reduced.queuedPrompts.isEmpty
+        do {
+            try await applyPendingConfig(draining: draining)
+            if send { try await dispatchQueuedGroup() }
+        } catch {
+            if draining, !reduced.queuedPrompts.isEmpty {
+                let failure = SessionFailure(
+                    String(describing: error),
+                    summary: "Could not send the queued messages. The queue is paused."
+                )
+                if status == .failed {
+                    unrecordedDrainError = failure
+                } else if status == .idle, !queuePaused {
+                    // A merge or form can defer admission. Neither clears a real settings or transport failure.
+                    let deferred = (error as? SessionError) == .invalidState && (isMerging || !inputs.isEmpty)
+                    if !deferred { try await pauseQueue(failure) }
+                }
+            }
+            if manual { throw error }
+        }
+    }
+
+    private func dispatchQueuedGroup() async throws {
         // A config change can enter while idle, or a mode change during the turn, before a scheduled drain acquires the
         // queue coordinator. Wait for its confirmation rather than rejecting the drain and stranding an unpaused queue.
         while let task = configTask { _ = await task.result }
         await log.settled()
-        guard status == .idle, !isMerging, !queuePaused, !steering, queueEdits == 0, !reduced.queuedPrompts.isEmpty
+        guard status == .idle, !isMerging, !queuePaused, !steering, queueEdits == 0, !reduced.queuedPrompts.isEmpty,
+            inputs.isEmpty
         else { return }
-        try await dispatch(reduced.queuedPrompts, removingQueued: true)
+        _ = try await dispatch(firstGroup(reduced.queuedPrompts), removingQueued: true)
     }
 
     private static func validate(_ content: [ACP.ContentBlock]) throws {
@@ -748,7 +920,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         try Self.validate(content)
         let id = UUID()
         let event = try SessionEvent.prompt(id: id, content: content).storedEvent()
-        let (task, _) = startTurn(
+        let task = startTurn(
             id: id,
             content: content,
             events: { [event] },
@@ -763,14 +935,15 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         do { try await turnTask?.value } catch is RPCError where status == .idle && failure == nil {}
     }
 
-    private func startTurn(
+    @discardableResult private func startTurn(
         id: UUID,
         content: [ACP.ContentBlock],
         events: @escaping @MainActor () throws -> [NewEvent],
         connection: any ACP.AgentConnection,
         agentID: ACP.SessionID,
-        unsentPrompts: [QueuedPrompt] = []
-    ) -> (Task<Void, any Error>, Task<Void, any Error>) {
+        unsentPrompts: [QueuedPrompt] = [],
+        admission: CheckedContinuation<Disposition, any Error>? = nil
+    ) -> Task<Void, any Error> {
         turnID = id
         status = .running
         let committed = enqueue(events)
@@ -781,11 +954,12 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                 connection: connection,
                 agentID: agentID,
                 committed: committed,
-                unsentPrompts: unsentPrompts
+                unsentPrompts: unsentPrompts,
+                admission: admission
             )
         }
         turnTask = task
-        return (task, committed)
+        return task
     }
 
     private func performTurn(
@@ -794,9 +968,11 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         connection: any ACP.AgentConnection,
         agentID: ACP.SessionID,
         committed: Task<Void, any Error>,
-        unsentPrompts: [QueuedPrompt]
+        unsentPrompts: [QueuedPrompt],
+        admission: CheckedContinuation<Disposition, any Error>?
     ) async throws {
         var admitted = false
+        var deferredForInput = false
         // Clear the gate as soon as the terminal event commits, even if a cancel has yet to settle.
         func report(_ reason: TurnEnd.Reason) {
             turnID = nil
@@ -805,6 +981,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                     sessionID: session.id,
                     turnID: id,
                     origin: unsentPrompts.first?.origin ?? .user,
+                    replyTaskIDs: admitted ? Set(unsentPrompts.compactMap { $0.origin.replyTaskID }) : [],
                     reason: reason,
                     lastAgentMessage: reduced.lastAgentMessage(in: id)
                 )
@@ -813,36 +990,43 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         defer {
             // A storage or session failure can prevent even the terminal write.
             if turnID != nil { report(.failed(errorMessage ?? "Could not record the turn.")) }
+            if !admitted, let admission {
+                if let failure {
+                    admission.resume(throwing: failure)
+                } else if let first = unsentPrompts.first, reduced.queuedPrompts.contains(where: { $0.id == first.id })
+                {
+                    admission.resume(returning: deferredForInput && !queuePaused && status == .idle ? .queued : .held)
+                } else {
+                    admission.resume(throwing: SessionError.invalidState)
+                }
+            }
             turnTask = nil
             stopTask = nil
             promptStarted = false
             promptRejected = false
-            // The agent ended the turn without waiting for an answer.
+            // Keep a session form that prevented admission available to the user.
             cancelPermissions()
-            cancelInputs()
+            if !deferredForInput { cancelInputs() }
             publishTranscript()
             // Pending changes apply also after Stop, and after a steering prompt that Stop overtook; a steering prompt that
             // goes out applies them itself, so this finds the session running and leaves them alone.
-            let drains = !queuePaused && !steering
-            if status == .idle, drains || !pendingConfig.isEmpty {
-                Task {
-                    try? await self.coordinateQueue {
-                        try await self.applyPendingConfig()
-                        if drains { try await self.drainQueue() }
-                    }
-                }
-            }
+            let drains = !queuePaused && (!steering || deferredForInput)
+            if status == .idle, drains || !pendingConfig.isEmpty { scheduleDrain(send: drains) }
         }
         do {
             try await committed.value
             guard status == .running || status == .stopping else { throw SessionError.invalidState }
             let reason: ACP.StopReason
-            if status == .stopping {
-                // Stop can arrive while the prompt is being committed, before anything reaches the agent.
+            // A session form may have arrived during the prompt write. Defer the group without pausing it.
+            if status == .running, let first = unsentPrompts.first, first.origin != .user, !inputs.isEmpty {
+                deferredForInput = true
+            }
+            if status == .stopping || deferredForInput {
                 reason = .cancelled
             } else {
                 promptStarted = true
                 admitted = true
+                admission?.resume(returning: .started)
                 do { reason = try await connection.prompt(content, in: agentID) } catch let error as RPCError {
                     promptRejected = true
                     throw error
@@ -857,7 +1041,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             if !admitted, !unsentPrompts.isEmpty {
                 events.append(try SessionEvent.promptsNotSent(turnID: id, prompts: unsentPrompts).storedEvent())
             }
-            if !queuePaused, reason == .refusal || (reason == .cancelled && !steering) {
+            if !queuePaused, reason == .refusal || (reason == .cancelled && !steering && !deferredForInput) {
                 queuePaused = true
                 events.append(try SessionEvent.queuePaused(true).storedEvent())
             }
@@ -1159,6 +1343,8 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             if inputs.isEmpty {
                 for waiter in inputCloseWaiters { waiter.resume() }
                 inputCloseWaiters.removeAll()
+                // A submission waiting on the form may still be writing its entry. Check the queue in the coordinator.
+                if status == .idle, !queuePaused { scheduleDrain() }
             }
         }
         do { try await record([try SessionEvent.inputRequested(id: id, request: request).storedEvent()]) } catch {

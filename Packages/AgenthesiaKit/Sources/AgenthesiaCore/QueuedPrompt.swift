@@ -7,13 +7,17 @@ public struct QueuedPrompt: Identifiable, Codable, Equatable, Sendable {
     public enum Origin: Codable, Equatable, Sendable {
         case user
         /// `session_send` from the turn `turnID` of the session `id`.
-        case session(id: UUID, turnID: UUID)
+        case session(id: UUID, turnID: UUID, replyTaskID: UUID? = nil)
         /// A delegated task's first prompt, in the child session.
         case delegation(taskID: UUID)
         /// A delegated task's result, delivered to the parent.
         case delivery(taskID: UUID)
         /// A finished `task_run` command, reported to the session that started it.
         case task(taskID: UUID)
+
+        var replyTaskID: UUID? {
+            if case .session(_, _, let taskID) = self { taskID } else { nil }
+        }
 
         /// The transcript's and sidebar's label for a turn the user did not send; nil for the user's own.
         /// - Parameters:

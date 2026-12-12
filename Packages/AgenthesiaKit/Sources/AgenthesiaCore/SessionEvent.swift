@@ -53,6 +53,22 @@ public enum SessionEvent: Codable, Equatable, Sendable {
     }
 }
 
+/// The reason automatic delivery paused. Older versions still see the ordinary pause in the same batch.
+struct QueueDrainFailure: Codable {
+    static let kind = "session.queueFailed"
+    let summary: String
+    let details: String
+
+    init(_ failure: SessionFailure) {
+        summary = failure.summary
+        details = failure.details ?? failure.summary
+    }
+
+    func storedEvent() throws -> NewEvent {
+        NewEvent(kind: Self.kind, payload: try JSONEncoder().encode(self))
+    }
+}
+
 /// How a session's worktree ended (ADR-0032).
 public enum WorktreeOutcome: Codable, Equatable, Sendable {
     /// The squash commit on the base branch. The worktree may outlive a failed removal; Discard finishes it.

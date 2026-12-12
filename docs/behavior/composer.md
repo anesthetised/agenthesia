@@ -130,7 +130,8 @@ instead. The draft before a session exists is described in [session-start.md](se
 - The round button shows an arrow for Send, `Queue` with the arrow when the draft would wait behind a running turn or
   other queued messages, and `Save` while a queued message is edited. It becomes Stop (square) while a turn runs or
   stops and the draft is empty. While questions are docked it reads `Next` with the arrow, or `Answer` on the last
-  step, whatever the draft. Which of Send and Queue applies is in [queue.md](queue.md).
+  step, whatever the draft. When only messages from other sources are held, an idle session shows Send
+  ([queue.md](queue.md)).
 - Tooltips: `Send the message (Return)`, `Queue the message until the agent is ready (Return)`, `Save the queued
   message (Return)`, `Stop the current turn (⌘.)`, `Answer this question and go to the next (Return)`, `Send the
   answers to the agent (Return)`.
@@ -219,7 +220,8 @@ such as Claude's AskUserQuestion, is answered from the composer, as in T3 Code (
 
 - An error of a send, a queue action or a settings change shows above the card in red: a short sentence with a warning
   symbol, the actions that fit it (`Agent Log`, `New Session`, `Manage Agents…`) and the full text under `Details`.
-  Sending again clears a send or queue error; a settings error stays until the next settings change or until the queue
+  A failed automatic send keeps its reason until the queue resumes ([queue.md](queue.md#recovery)).
+  Sending again clears a manual send or queue error; a settings error stays until the next settings change or until the queue
   resumes. A settings error belongs to the session, so every window that shows it shows the error.
 
 ## Sessions that cannot take a prompt
@@ -244,6 +246,8 @@ such as Claude's AskUserQuestion, is answered from the composer, as in T3 Code (
 
 ## Changes
 
+- 2026-12-12, #357: Return can send while only incoming messages are held. The button shows Send.
+  A failed automatic send shows its reason above the composer, also after Continue.
 - 2026-12-12, #383: paste and drop images as file attachments, including in the first message.
 
 - 2026-11-19, #397 (live checks): the note on a mode confirmed during a turn rests on live checks of Claude and Codex

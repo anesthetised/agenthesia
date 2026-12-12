@@ -361,10 +361,11 @@ the worktree point there. A draft that is a bare `/word` lists the matching comm
 per-session prompt queue ([ADR-0010](adr/0010-prompt-queue-and-steering.md), [ADR-0021](adr/0021-prompt-queue-lifecycle.md);
 [behavior](behavior/queue.md)).
 Return sends when idle with an empty queue, clearing a retained empty pause; otherwise it queues the
-draft. A completed turn drains the queue as one prompt. The controller still writes whole-queue snapshots
-(`queueChanged`). Replay also accepts `session.queueAppended` ([ADR-0051](adr/0051-turns-between-sessions.md)),
-whose version 1 payload is one `QueuedPrompt`. It appends the prompt unless its UUID is already queued. A later
-snapshot replaces the queue. Older readers skip the new kind but would fail on a new case of `session.event`.
+draft. A completed turn drains the queue as one prompt. Each addition writes `session.queueAppended`
+([ADR-0051](adr/0051-turns-between-sessions.md)), whose version 1 payload is one `QueuedPrompt`. Replay appends the
+prompt unless its UUID is already queued. A later snapshot (`queueChanged`, for edits, moves, removals and
+dequeue) replaces the queue. Older readers skip the new kind, so editing the queue after a downgrade can lose
+additions since its last snapshot.
 Dequeue and one `promptMessage` event per message commit atomically;
 the messages retain their UUIDs, share a turn ID and display “sent together”, with a unique event
 sequence per transcript row. Each `QueuedPrompt` carries its `Origin` ([ADR-0049](adr/0049-built-in-agenthesia-mcp-server.md)):
@@ -1226,11 +1227,12 @@ agent process ──stdout──▶ JSONRPC.Connection ──▶ ACP v1 adapter 
    so close, which awaits the tail, drains it with the other writes. Appends reach `Persistence` in ACP arrival order
    because the controller awaits them in that order; the store only guarantees distinct sequences.
 3. *The queue coordinator.* Prompt-queue operations (`submit`, resume, send-now, edits, drain) run through
-   `SessionController.coordinateQueue`, which chains them one at a time on a second task (`queueTask`). Before building a queue snapshot it waits for the session's log to
-   settle (`SessionLog.settled`), so writes reserved before it, lifecycle writes and other writers' included, are in
-   the snapshot. The snapshot is still built before its own write is reserved, and a queue operation may suspend in
-   between, so a queue change another writer reserves meanwhile could be overwritten; no other writer changes the queue
-   yet, and #357 builds queue snapshots inside the write step before deliveries do. A config
+   `SessionController.coordinateQueue`, which chains them one at a time on a second task (`queueTask`). Submission and drain
+   wait for earlier writers (`SessionLog.settled`) before choosing what to send. Edits and dequeue build the snapshot
+   inside their reserved log step, after earlier writes have been applied. If close has stopped accepting pushes,
+   an already reserved write first reads missed events from the store. Dequeue removes only the selected UUIDs,
+   including on injection acknowledgement. A message appended while steering or applying settings is therefore either
+   sent or retained. A newer Stop prevents the step from releasing the pause. A config
    change that enters while idle, or a mode change during a turn, is awaited before a scheduled drain. Changes of other
    options during a turn wait in `pendingConfig` (memory only, [ADR-0019's
    amendment](adr/0019-session-config-controls.md)); the end of a turn, also by Stop, schedules a coordinated

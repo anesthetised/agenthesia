@@ -1223,6 +1223,9 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         return events
     }
 
+    /// An ordinary write lost a race with session failure. The log itself may still be writable.
+    private struct WriteRefused: Error {}
+
     private func enqueue(_ events: [NewEvent]) -> Task<Void, any Error> { enqueue { events } }
 
     /// Writes as a step of the session's log; `build` runs in the step, after every earlier write was applied.
@@ -1235,7 +1238,9 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         let append = appendEvents
         let id = session.id
         let task = log.run {
-            try await previous?.value
+            do { try await previous?.value } catch is WriteRefused where failingTurn != nil {
+                // A refused write changed nothing. Storage and replay errors still stop the chain.
+            }
             if let failingTurn {
                 // Only the active turn can still be failed after a connection error. Check for a
                 // broken log or a terminal event another writer already committed before appending.
@@ -1244,7 +1249,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                     throw SessionError.invalidState
                 }
             } else if self.status == .failed {
-                throw SessionError.invalidState
+                throw WriteRefused()
             }
             let events = try await build()
             let stored: [StoredEvent]

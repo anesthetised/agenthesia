@@ -14,6 +14,7 @@ private actor QueueConnection: ACP.AgentConnection {
     var waiter: CheckedContinuation<ACP.StopReason, any Error>?
     var rejectsInjection = false
     var cancelGate: QueueGate?
+    var failCancel = false
     var injectionGate: QueueGate?
     let strategy: ACP.SteeringStrategy
     init(strategy: ACP.SteeringStrategy = .interruptAndSend) { self.strategy = strategy }
@@ -54,10 +55,14 @@ private actor QueueConnection: ACP.AgentConnection {
     func cancel(_ sessionId: ACP.SessionID) async throws {
         cancellationCount += 1
         await cancelGate?.suspend()
+        if failCancel { throw QueueFailure() }
         finish(.cancelled)
     }
     func suspendInjection(on gate: QueueGate) { injectionGate = gate }
-    func suspendCancellation(on gate: QueueGate) { cancelGate = gate }
+    func suspendCancellation(on gate: QueueGate, failing: Bool = false) {
+        cancelGate = gate
+        failCancel = failing
+    }
     func setConfigOption(
         _ configId: ACP.ConfigOptionID,
         to value: ACP.ConfigValue,
@@ -114,7 +119,12 @@ private actor QueueGate {
 
     private func turnEnds(_ session: SessionController) -> AsyncStream<TurnEnd>.Iterator {
         let (stream, continuation) = AsyncStream<TurnEnd>.makeStream()
-        session.onTurnEnded = { continuation.yield($0) }
+        var reported = Set<UUID>()
+        session.onTurnEnded = { end in
+            #expect(!reported.contains(end.turnID))
+            reported.insert(end.turnID)
+            continuation.yield(end)
+        }
         return stream.makeAsyncIterator()
     }
 
@@ -928,12 +938,81 @@ private actor QueueGate {
         await session.close()
     }
 
+    private func storedTurnEnds(in session: SessionController, store: PersistenceStore) async throws -> [SessionEvent] {
+        let events = try await store.events(in: session.session.id)
+        return try events.compactMap { stored -> SessionEvent? in
+            guard stored.event.kind == SessionEvent.kind else { return nil }
+            let event = try JSONDecoder().decode(SessionEvent.self, from: stored.event.payload)
+            switch event {
+            case .finished, .failed: return event
+            default: return nil
+            }
+        }
+    }
+
+    @Test func aStopWriteFailurePreventsAnotherAppend() async throws {
+        let (session, connection, store, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
+        try await session.submit([.init(text: "start")])
+        await connection.waitForPrompts(1)
+        let id = try #require(session.runningTurnID)
+        let diskError = CocoaError(.fileWriteOutOfSpace)
+        session.appendEvents = { events, sessionID in
+            let decoded = try events.map { try JSONDecoder().decode(SessionEvent.self, from: $0.payload) }
+            if decoded == [.stopRequested(id: id)] { throw diskError }
+            // The pause is committed before stopRequested. A terminal write would be a second attempt.
+            #expect(decoded == [.queuePaused(true)])
+            return try await store.append(events, to: sessionID)
+        }
+        let error = await #expect(throws: CocoaError.self) { try await session.stop() }
+        #expect(error?.code == .fileWriteOutOfSpace)
+        let end = try #require(await ends.next(isolation: #isolation))
+        let message = try #require(session.errorMessage)
+        #expect(end.turnID == id && end.reason == .failed(message))
+        #expect(try await storedTurnEnds(in: session, store: store).isEmpty)
+        await session.close()
+    }
+
+    @Test func aSecondStopCannotBlockRecordingTheFirstCancellationFailure() async throws {
+        let (session, connection, store, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
+        try await session.submit([.init(text: "start")])
+        await connection.waitForPrompts(1)
+        let id = try #require(session.runningTurnID)
+        let cancel = QueueGate()
+        await connection.suspendCancellation(on: cancel, failing: true)
+        let first = Task { try await session.stop() }
+        await cancel.waitUntilEntered()
+
+        // Reserve a second pause before the cancellation fails, but run it only after the failure.
+        let gate = QueueGate()
+        let barrier = session.log.run { await gate.suspend() }
+        await gate.waitUntilEntered()
+        let second = Task { try await session.stop() }
+        while session.log.tail == barrier { await Task.yield() }
+        await cancel.open()
+        await #expect(throws: QueueFailure.self) { try await first.value }
+        #expect(session.status == .failed)
+        await gate.open()
+
+        let end = try #require(await ends.next(isolation: #isolation))
+        let message = String(describing: QueueFailure())
+        #expect(end.turnID == id && end.reason == .failed(message))
+        let terminal = try await storedTurnEnds(in: session, store: store)
+        #expect(terminal == [.failed(id: id, message: message)])
+        let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.transcript.activeTurn == nil)
+        await #expect(throws: QueueFailure.self) { try await second.value }
+        #expect(await connection.cancellationCount == 1)
+        await session.close()
+    }
+
     @Test func rejectedInjectionKeepsPreparedDraftAndQueueForRecovery() async throws {
         let (session, connection, store, directory) = try await live(strategy: .inject)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let (stream, continuation) = AsyncStream<TurnEnd>.makeStream()
-        var ends = stream.makeAsyncIterator()
-        session.onTurnEnded = { continuation.yield($0) }
+        var ends = turnEnds(session)
         try await session.submit([.init(text: "start")])
         await connection.waitForPrompts(1)
         let id = try #require(session.runningTurnID)
@@ -945,14 +1024,8 @@ private actor QueueGate {
         let end = try #require(await ends.next(isolation: #isolation))
         let message = String(describing: ACP.SteeringError.injectionUnsupported)
         #expect(end.turnID == id && end.reason == .failed(message))
-        let events = try await store.events(in: session.session.id)
-        let failures = try events.compactMap { stored -> SessionEvent? in
-            guard stored.event.kind == SessionEvent.kind else { return nil }
-            let event = try JSONDecoder().decode(SessionEvent.self, from: stored.event.payload)
-            if case .failed = event { return event }
-            return nil
-        }
-        #expect(failures == [.failed(id: id, message: message)])
+        let terminal = try await storedTurnEnds(in: session, store: store)
+        #expect(terminal == [.failed(id: id, message: message)])
         #expect(session.status == .failed && session.queuePaused)
         #expect(session.queuedPrompts.map(\.text) == ["queued", "draft"])
         let restored = try await SessionController.restore(id: session.session.id, store: store)
@@ -961,8 +1034,6 @@ private actor QueueGate {
         #expect(restored.transcript.items.compactMap(\.message).count == 1)
         #expect(await connection.cancellationCount == 0)
         await session.close()
-        continuation.finish()
-        #expect(await ends.next(isolation: #isolation) == nil)
     }
 
     @Test func allNowIncludesMessagesReturnedByTheTurnItWaitsFor() async throws {

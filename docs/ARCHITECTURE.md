@@ -1236,8 +1236,9 @@ agent process ──stdout──▶ JSONRPC.Connection ──▶ ACP v1 adapter 
    Once `performTurn` has recorded `finished` or `failed`, it clears the running turn id and reports a `TurnEnd` to
    `SessionManager.turnEnded` on the main actor, before waiting for a delayed cancel or draining the queue. It carries
    the session and turn ids, first prompt's origin, stop reason or error, and the last assistant message of that turn.
-   Even a cancelled turn reports once. When a steering send breaks the connection, the active turn records the
-   original failure before reporting it. If the log cannot accept the terminal write, the error is reported in memory.
+   Even a cancelled turn reports once. When steering or Stop breaks the connection, the active turn records the
+   original failure before reporting it. A pending write refused because the session has failed leaves the log
+   writable for this last event. A storage or replay error still stops writes and the manager hears the error in memory.
    The sidebar's `completedTurns` still excludes cancellations and failures.
 3. *The queue coordinator.* Prompt-queue operations (`submit`, resume, send-now, edits, drain) run through
    `SessionController.coordinateQueue`, which chains them one at a time on a second task (`queueTask`). Before building a queue snapshot it waits for the session's log to

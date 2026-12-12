@@ -286,6 +286,7 @@ Transcript rows lay out in the `TranscriptColumn` that the composer card shares
 ([behavior](behavior/transcript.md#rows)): `TranscriptColumn.width(inRowOfWidth:)` also gives the text wrap width and
 `bubbleWidth(forTextWidth:inColumnOfWidth:)` the user bubble's. A row's Copy button follows an `NSTrackingArea`
 (`.activeInKeyWindow`, `.inVisibleRect`); the row also offers Copy as an accessibility custom action.
+Both use the general pasteboard at copy time unless the table controller was given a private one for a test.
 `TranscriptMessage.kind` says how a row shows its role (a user message is a `BubbleCell` with its `caption`). `role`
 stays in the model, and Copy returns a row's Markdown without it.
 

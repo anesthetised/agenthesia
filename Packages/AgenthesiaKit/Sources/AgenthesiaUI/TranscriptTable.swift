@@ -37,6 +37,7 @@ let transcriptSignposter = OSSignposter(subsystem: "io.github.anesthetised.Agent
 final class TranscriptTableController: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     let table = TranscriptTableView()
     let scroll = TranscriptScrollView()
+    private let rowCopyPasteboard: NSPasteboard?
     private weak var session: (any TranscriptSource)?
     private var revision = -1
     private var shownRows: [TranscriptRow] = []
@@ -79,7 +80,8 @@ final class TranscriptTableController: NSObject, NSTableViewDataSource, NSTableV
     private(set) var resultChecks = 0
     private var resultCheckScheduled = false
 
-    override init() {
+    init(rowCopyPasteboard: NSPasteboard? = nil) {
+        self.rowCopyPasteboard = rowCopyPasteboard
         super.init()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("message"))
         column.resizingMask = .autoresizingMask
@@ -381,7 +383,7 @@ final class TranscriptTableController: NSObject, NSTableViewDataSource, NSTableV
         guard let session else { return nil }
         let signpost = transcriptSignposter.beginInterval("Cell", "\(row)")
         defer { transcriptSignposter.endInterval("Cell", signpost) }
-        let rowView = TranscriptMessageRow(markdown: "")
+        let rowView = TranscriptMessageRow(copyPasteboard: rowCopyPasteboard)
         let message = transcriptSignposter.withIntervalSignpost("Message") { session.message(at: row) }
         transcriptSignposter.withIntervalSignpost("Show") {
             rowView.show(
@@ -460,7 +462,8 @@ private let rowContentHugging = NSLayoutConstraint.Priority(501)
 
 private final class TranscriptMessageRow: NSTableCellView {
     static let id = NSUserInterfaceItemIdentifier("DemoMessage")
-    var markdown: String
+    private let copyPasteboard: NSPasteboard?
+    var markdown = ""
     var links: Int?
     var tool: ToolCardHeader?
     var caption: String?
@@ -480,8 +483,8 @@ private final class TranscriptMessageRow: NSTableCellView {
     private var markedQuery = ""
     private(set) var hovering = false
 
-    init(markdown: String) {
-        self.markdown = markdown
+    init(copyPasteboard: NSPasteboard?) {
+        self.copyPasteboard = copyPasteboard
         super.init(frame: .zero)
         identifier = Self.id
         setAccessibilityCustomActions([
@@ -972,8 +975,9 @@ private final class TranscriptMessageRow: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc func copyMessage(_ sender: Any?) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(copyText?() ?? markdown, forType: .string)
+        let pasteboard = copyPasteboard ?? .general
+        pasteboard.clearContents()
+        pasteboard.setString(copyText?() ?? markdown, forType: .string)
     }
 }
 

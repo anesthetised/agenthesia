@@ -402,6 +402,7 @@ the first-run, text-size and VoiceOver items.
 | 2 | #423 fix: a row moving between the list and the Working shelf is missing for a few frames (follow-up of #352) | `agent:strong` | — |
 | 2 | #424 test: two waits that a loaded machine can outrun (landed in #427) | `agent:light` | — |
 | 2 | #428 test: shell descendant cleanup and review diff scrolling under load | `agent:light` | — |
+| 2 | #437 test: isolate transcript row Copy checks from the system clipboard | `agent:strong` | — |
 | 2 | #376 One attention level for every surface | `agent:strong` | #368 |
 | 2 | #377 Keyboard: the gaps that need the mouse today | `agent:light` | — |
 | 2 | #379 Review: revert a file | `agent:light` | — |
@@ -430,6 +431,9 @@ Progress:
 - #388 (2026-12-12) moved [review](behavior/review.md), [session sign-in](behavior/session-start.md#session-sign-in),
   [notifications, the Dock and quitting](behavior/notifications.md) out of ARCHITECTURE.md. Checked against Swift
   sources, test cases and ADRs. No new running-app checks. The behavior index still waits for #376.
+- #437 (2026-12-12) gives each hosted Copy test its own pasteboard. The tests invoke the row's accessibility
+  action for a message at both window widths and for a collapsed group of thoughts. Both passed in a focused run
+  and in the full suite. The app's Copy behavior is unchanged. No running-app or VoiceOver check.
 - #395 (reads outside the session's folders) landed: `SessionFileSystem` reads through a `ScopedFileAccess` whose only
   root is `/`, so every check but the scope stays, caps a read at 16 MiB, and writes keep the session's roots with the
   error `Writes are limited to the session's folders: <roots>`

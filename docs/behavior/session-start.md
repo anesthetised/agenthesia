@@ -163,10 +163,27 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
   fetches and creates the worktree.
 - The sidebar lists the session under Working as `New Session` with the reason `Starting` ([sidebar.md](sidebar.md)).
 - The toolbar button and the Session menu item read `Cancel Startup` (⇧⌘E).
-- If the agent asks to sign in ([ADR-0033](../adr/0033-agent-sign-in.md)), the sign-in panel replaces the card, the
-  message stays above it, and the button still reads `Cancel Startup`; after sign-in succeeds the session starts and the first
-  message is submitted. Cancelling startup during terminal sign-in keeps the installed version in use until the
-  terminal process exits, even if the terminal has yet to appear.
+
+## Session sign-in
+
+- When starting or continuing a session requires sign-in, `Sign in to <agent>` replaces the composer area
+  ([ADR-0033](../adr/0033-agent-sign-in.md)). A new session's first message stays above it. The sidebar shows
+  `Sign in` and the session counts toward the [Dock badge](notifications.md#dock). Review, Merge and Discard
+  are unavailable while it waits.
+- The panel lists the agent's methods in order, with the same descriptions, unsupported methods and empty list
+  message as [Settings → Agents](agents-settings.md#sign-in). While one runs, its row shows a spinner and
+  `Cancel`, and the others are disabled.
+- `Sign In` lets the agent handle sign-in. The agent may open a browser. An error from the agent appears above
+  the methods.
+- `Sign In…` opens an interactive terminal sheet. Escape goes to the program. Success closes the sheet.
+  On failure the output and exit status or signal stay until `Close` returns to the methods.
+- A successful method retries the start or Continue in the same folder. If the agent still asks, the panel
+  reads `<agent> still requires sign-in.` Otherwise the session opens and a new session sends its first message.
+- `Cancel` stops only the attempt and leaves the session waiting. The toolbar and Session menu still offer
+  `Cancel Startup` (⇧⌘E), which cancels the start or Continue. A cancelled Continue leaves a settled session
+  [settled](sidebar.md#row-actions).
+  Cancelling startup keeps the installed agent version in use until its terminal process exits, even if the terminal
+  is still launching.
 
 ## Failed or cancelled start
 
@@ -196,6 +213,7 @@ Continuing a saved session (Continue, ⇧⌘C) does not go through the draft; se
 
 ## Changes
 
+- 2026-12-12, #388: documented session sign-in, retry and the two cancellation actions.
 - 2026-12-12, #356. A startup timeout returns the draft and names the unanswered request and its time limit.
   Cancelling startup also waits for a terminal sign-in that is still launching.
 - 2026-11-20, #353: the sign-in button reads `Cancel Startup` instead of `End Session`, which Settle Session replaces ([ADR-0050](../adr/0050-settled-is-the-users-decision.md)).

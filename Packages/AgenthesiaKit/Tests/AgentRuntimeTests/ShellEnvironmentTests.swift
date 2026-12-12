@@ -165,18 +165,21 @@ import Testing
         let fixture = try shell(
             """
             trap '' TERM
-            /bin/sleep 30 &
+            /bin/sleep 90 &
             echo $! > "$AGENTHESIA_TEST_CHILD_FILE"
             exit 0
             """
         )
         defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
-        let resolver = ShellEnvironment(
+        // The shell writes the PID before it exits. Expire the capture only once it has been reaped,
+        // while its descendant still holds stdout open. fallsBackOnTimeout covers the real clock.
+        let result = await ShellEnvironment.capture(
             shell: fixture.path(),
-            environment: ["AGENTHESIA_TEST_CHILD_FILE": childFile.path()],
-            timeout: .milliseconds(500)
+            inherited: ["AGENTHESIA_TEST_CHILD_FILE": childFile.path()],
+            timeout: waitLimit,
+            outputLimit: 1024,
+            timedOut: { deadline, leaderExited in leaderExited || .now >= deadline }
         )
-        let result = await resolver.resolve()
         #expect(result.diagnostic?.contains("timed out") == true)
         let pidText = try String(contentsOf: childFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         let pid = try #require(Int32(pidText))

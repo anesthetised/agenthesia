@@ -46,7 +46,7 @@ before implementation.
 | M16 Multi-agent workflow | Everything landed except #234 (verification in the running app) and its tracker #220. #234 runs now, before M20's sidebar and attention changes, and closes M16; the README screenshots moved to #400, after those changes |
 | M13 Agenthesia tools | Wave 0 and part of wave 1 landed (#308, #309, #56, #311). The review of 2026-11-10 amended ADR-0049 with [ADR-0051](adr/0051-turns-between-sessions.md) (#354); a session core wave comes before wave 3 |
 | M19 Performance | Planned on 2026-11-10 |
-| M20 Review findings | Planned on 2026-11-10. [ADR-0050](adr/0050-settled-is-the-users-decision.md) is in review in two pull requests (#353): #429 stores `settledAt` (migration v9 with the backfill, tested on a v8 file), the `session.unsettled` kind and the pure settle rule; #430 puts saved unsettled sessions in the list, replaces End Session with Settle Session (`Cancel Startup` while starting or signing in), adds Unsettle Session (row menu, hover button, the Session menu's toggle; merged and discarded sessions keep their outcome, ADR-0032's amendment) and runs the rule before every history refresh, tested in Core and the window model. The owner's decisions of 2026-11-20 and the independent review's findings are applied; #430's Unsettle appends through #426's per-session log (`SessionManager.append`). The running-app check with `MockAgent` in light and dark, including a relaunch, is still to do. #373 landed: `createRemote` copies the session record, so `fallbackUpstream` reaches the row, and a test reads every column of a started session's row. #390 landed (#415): an open edit of a queued message holds the session's queue (`SessionController.holdQueue`). #395 landed with its live checks (#422). #397 landed (#419): the mode changes at once during a turn and every other option from the next one; Claude and Codex were checked live on 2026-11-19, Kimi is open in #420, and a specific pending pill for Codex is parked in #421. #352 landed (#418); its shelf move still misses its row for a few frames in some runs (#423). Open: #353 (above), and #423, #424, #234 |
+| M20 Review findings | Planned on 2026-11-10. [ADR-0050](adr/0050-settled-is-the-users-decision.md) is in review in two pull requests (#353): #429 stores `settledAt` (migration v9 with the backfill, tested on a v8 file), the `session.unsettled` kind and the pure settle rule; #430 puts saved unsettled sessions in the list, replaces End Session with Settle Session (`Cancel Startup` while starting or signing in), adds Unsettle Session (row menu, hover button, the Session menu's toggle; merged and discarded sessions keep their outcome, ADR-0032's amendment) and runs the rule before every history refresh, tested in Core and the window model. The owner's decisions of 2026-11-20 and the independent review's findings are applied; #430's Unsettle appends through #426's per-session log (`SessionManager.append`). The running-app check with `MockAgent` in light and dark, including a relaunch, is still to do. #373 landed: `createRemote` copies the session record, so `fallbackUpstream` reaches the row, and a test reads every column of a started session's row. #390 landed (#415): an open edit of a queued message holds the session's queue (`SessionController.holdQueue`). #395 landed with its live checks (#422). #397 landed (#419): the mode changes at once during a turn and every other option from the next one; Claude and Codex were checked live on 2026-11-19, Kimi is open in #420, and a specific pending pill for Codex is parked in #421. #352 landed (#418); its shelf move still misses its row for a few frames in some runs (#423). Open: #353 (above), and #423, #234 |
 | M10 Release | After M13 |
 | M5 Terminals | #61 and #67 wait for an agent that calls `terminal/create` (#104); #131 is open |
 | M9, M11, M12, M14, M17 | Not scheduled |
@@ -74,7 +74,7 @@ order". Tiers are on the issues.
 | Performance (M19) | #396 → #97 → #372 → #367 → #370 → #398 → #368 → #369 → #371 → #77, #78, #83 |
 | Interface (M20) | #234 → #353, #423 → #376 → #391, #393 → #392 → #394 → #377 → #379 → #381 → #383 → #385 → #387 → #399 → #378, #380, #382, #384, #386 → #400 |
 | Test stability (M10) | #133, before #355 |
-| Any time | #388 (documents and the tracker), #424 (two load-sensitive test waits) |
+| Any time | #388 (documents and the tracker) |
 
 The first step is the head of each lane: #355 (after #133); #396, then #97 and #372; #234, then #353; #133.
 Landed from the lane heads on 2026-11-10: #373, #354, #71, #134, #374, #351, #375; on 2026-11-19: #390, #395, #397,
@@ -106,6 +106,14 @@ observers rather than test code; in the core group alone it was 17% busy. The ho
 127–155 s on CI). Not changed and left for the structural decision: fixed settle sleeps and yield counts in hosted
 views, "sleep then reset a counter" FSEvents fixtures, "sleep, then cancel the turn" orderings in the ACP tests, and
 elapsed-time upper bounds. Open: the structural option (owner's decision) and several consecutive green CI runs.
+
+**#428 (shell cleanup and review diff).** The shell fixture writes its child's PID before exiting. The test now
+triggers the timeout when the collector reaps the leader. A one-second delay before spawning the child reproduced
+the missing PID file with the old 500 ms timeout. The review test renders both updates before scrolling, then
+checks them without yielding the main actor. A queued change of scroller width during a delayed render reproduced
+both failed assertions locally. The CI log did not identify the trigger. Both tests passed with their respective
+delays. With the probes removed, each passed five times alone and three times with its suite. No running-app check
+was needed because the app's behavior is unchanged.
 
 Dependencies across lanes: #371 needs #355 and #97; #376 needs #368; #363 needs #60 and #352; #366
 needs #357 and #60.
@@ -369,7 +377,8 @@ the first-run, text-size and VoiceOver items.
 | 1 | #388 docs: reconcile the documents and the tracker with the code | `agent:light` | — |
 | 2 | #353 Settled is the user's decision ([ADR-0050](adr/0050-settled-is-the-users-decision.md)) | `agent:strong` | #352, #373 (both landed) |
 | 2 | #423 fix: a row moving between the list and the Working shelf is missing for a few frames (follow-up of #352) | `agent:strong` | — |
-| 2 | #424 test: two waits that a loaded machine can outrun | `agent:light` | — |
+| 2 | #424 test: two waits that a loaded machine can outrun (landed in #427) | `agent:light` | — |
+| 2 | #428 test: shell descendant cleanup and review diff scrolling under load | `agent:light` | — |
 | 2 | #376 One attention level for every surface | `agent:strong` | #368 |
 | 2 | #377 Keyboard: the gaps that need the mouse today | `agent:light` | — |
 | 2 | #379 Review: revert a file | `agent:light` | — |
@@ -395,6 +404,9 @@ The issues of this milestone touch views, not the session core, so they run besi
 
 Progress:
 
+- #388 (2026-12-12) moved [review](behavior/review.md), [session sign-in](behavior/session-start.md#session-sign-in),
+  [notifications, the Dock and quitting](behavior/notifications.md) out of ARCHITECTURE.md. Checked against Swift
+  sources, test cases and ADRs. No new running-app checks. The behavior index still waits for #376.
 - #395 (reads outside the session's folders) landed: `SessionFileSystem` reads through a `ScopedFileAccess` whose only
   root is `/`, so every check but the scope stays, caps a read at 16 MiB, and writes keep the session's roots with the
   error `Writes are limited to the session's folders: <roots>`

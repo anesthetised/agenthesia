@@ -1,0 +1,41 @@
+# Notifications, the Dock and quitting
+
+Closing a window leaves its sessions running, even after the last window closes. The [menu bar](menu-bar.md),
+notifications and the Dock still reflect those sessions ([ADR-0026](../adr/0026-app-wide-session-manager.md)).
+
+## Notifications
+
+- When the first session starts, Agenthesia asks macOS for alerts, sounds and badges. macOS remembers the
+  answer. At launch Agenthesia clears notifications from its previous run.
+- A session shown in an active window gets no banner, even when the reader has scrolled up. Other sessions
+  can post banners even with Agenthesia in front. A banner names the session. Permission requests, a form's
+  message, `Sign-in needed` and failures request a sound. An unseen finished turn posts
+  `The agent finished its turn` silently.
+- Showing or ending the session or resolving the request removes the notice. Leaving a session with an unanswered request
+  makes it eligible again. A failure seen in the window stays quiet until the session fails anew.
+- Clicking the banner opens the session. A lone blank draft or [board](board.md) shows it in place. Otherwise
+  its window comes forward or one opens. This never starts an agent
+  ([ADR-0030](../adr/0030-notification-activation-and-identity.md)).
+- Only a permission request with both one-time options offers `Allow once` and `Reject`, even for an edit with
+  a diff. Either answers that request in the background. A request already answered elsewhere is ignored.
+
+## Dock
+
+- The badge counts sessions waiting for sign-in, a permission or a form, including a session in front. Several
+  requests in one session count once. At zero the badge disappears. The [menu bar count](menu-bar.md#the-item)
+  also includes failures and unseen results.
+- The moon opens its eyes while any session needs input. One star lights per live session, up to five. Failed
+  sessions do not light stars. The tile uses the light sky while sessions run, then returns to the system-styled
+  app icon ([ADR-0031](../adr/0031-app-icon-and-dock-tile.md)).
+
+## Quitting
+
+- Quit asks `Quit Agenthesia?` only if a session is working or needs input. The alert counts those sessions,
+  including startup, stopping and session sign-in. Idle sessions, unseen results and failures alone prompt no
+  confirmation.
+- `Cancel` keeps the sessions running. `Quit` ends all sessions. Even without a confirmation, the app waits for
+  cleanup, including a [Settings sign-in](agents-settings.md#sign-in) or a merge in saved history.
+
+## Changes
+
+- 2026-12-12, #388: documented current notification actions, Dock counts and quit confirmation from the code.

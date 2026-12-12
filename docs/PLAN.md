@@ -46,7 +46,7 @@ before implementation.
 | M16 Multi-agent workflow | Everything landed except #234 (verification in the running app) and its tracker #220. #234 runs now, before M20's sidebar and attention changes, and closes M16; the README screenshots moved to #400, after those changes |
 | M13 Agenthesia tools | Wave 0 and part of wave 1 landed (#308, #309, #56, #311). The review of 2026-11-10 amended ADR-0049 with [ADR-0051](adr/0051-turns-between-sessions.md) (#354); a session core wave comes before wave 3 |
 | M19 Performance | Planned on 2026-11-10 |
-| M20 Review findings | Planned on 2026-11-10. [ADR-0050](adr/0050-settled-is-the-users-decision.md) is in review in two pull requests (#353): #429 stores `settledAt` (migration v9 with the backfill, tested on a v8 file), the `session.unsettled` kind and the pure settle rule; #430 puts saved unsettled sessions in the list, replaces End Session with Settle Session (`Cancel Startup` while starting or signing in), adds Unsettle Session (row menu, hover button, the Session menu's toggle; merged and discarded sessions keep their outcome, ADR-0032's amendment) and runs the rule before every history refresh, tested in Core and the window model. The owner's decisions of 2026-11-20 and the independent review's findings are applied; #430's Unsettle appends through #426's per-session log (`SessionManager.append`). The running-app check with `MockAgent` in light and dark, including a relaunch, is still to do. #373 landed: `createRemote` copies the session record, so `fallbackUpstream` reaches the row, and a test reads every column of a started session's row. #390 landed (#415): an open edit of a queued message holds the session's queue (`SessionController.holdQueue`). #395 landed with its live checks (#422). #397 landed (#419): the mode changes at once during a turn and every other option from the next one; Claude and Codex were checked live on 2026-11-19, Kimi is open in #420, and a specific pending pill for Codex is parked in #421. #352 landed (#418); its shelf move still misses its row for a few frames in some runs (#423). Open: #353 (above), and #423, #234 |
+| M20 Review findings | Planned on 2026-11-10. [ADR-0050](adr/0050-settled-is-the-users-decision.md) is in review in two pull requests (#353): #429 stores `settledAt` (migration v9 with the backfill, tested on a v8 file), the `session.unsettled` kind and the pure settle rule; #430 puts saved unsettled sessions in the list, replaces End Session with Settle Session (`Cancel Startup` while starting or signing in), adds Unsettle Session (row menu, hover button, the Session menu's toggle; merged and discarded sessions keep their outcome, ADR-0032's amendment) and runs the rule before every history refresh, tested in Core and the window model. The owner's decisions of 2026-11-20 and the independent review's findings are applied; #430's Unsettle appends through #426's per-session log (`SessionManager.append`). The running-app check with `MockAgent` in light and dark, including a relaunch, is still to do. #373 landed: `createRemote` copies the session record, so `fallbackUpstream` reaches the row, and a test reads every column of a started session's row. #390 landed (#415): an open edit of a queued message holds the session's queue (`SessionController.holdQueue`). #395 landed with its live checks (#422). #397 landed (#419): the mode changes at once during a turn and every other option from the next one; Claude and Codex were checked live on 2026-11-19, Kimi is open in #420, and a specific pending pill for Codex is parked in #421. #352 landed (#418). #423 addresses the gap when a row moves between the two lists. Open: #353 (above), and #423, #234 |
 | M10 Release | After M13 |
 | M5 Terminals | #61 and #67 wait for an agent that calls `terminal/create` (#104); #131 is open |
 | M9, M11, M12, M14, M17 | Not scheduled |
@@ -241,6 +241,22 @@ Progress:
   start and 3 of 12 at end the row is in neither table for 1–6 frames and the Working header lags its row; this is
   #423, and the owner accepted it for the merge. Not checked: VoiceOver, Reduce Motion (only by test), the order of
   ⌘1…⌘9 and Previous and Next Session in the app, the Dock badge, the queue rule between queued turns.
+- #423 (follow-up to #352). A temporary display-link probe on `40ee8cb` followed four MockAgent turns in a hosted
+  sidebar at 120 Hz. On the first update Working counted a row but had zero height. As it grew, the header was
+  at its final position outside the clip. In the other direction the returning row started at zero opacity.
+  The owner chose immediate arrivals, with the spring on departures and manual shelf toggles. Swift Testing covers
+  the two directions, including sessions trading places in one update, the first header, reordering and removal.
+  Repeating the probe with the fix showed the full destination row at opacity 1 on the first update in all eight
+  transfers. The probe is local because CI does not reliably drive the display link.
+  Running app on macOS 27.2.1, one selected session and an expanded Working shelf, four MockAgent turns per
+  combination of light/dark and ordinary/reduced motion. A temporary driver sent prompts in a fresh home and
+  recorded its own window with ScreenCaptureKit, targeting 60 fps (variable intervals, up to 25 ms across a move).
+  Checked row and header contrast in all 1,611 frames and inspected consecutive frames around all 32 transfers.
+  No frame lost the row from both lists. The header appeared with its row at all 16 starts. With motion enabled the
+  outgoing row briefly overlaps the arrival as it leaves and the empty shelf folds away. At one dark start the
+  outgoing row was absent for one frame before fading out, with the destination visible throughout. With Reduce
+  Motion set in the sidebar's SwiftUI environment all 16 transfers were immediate. The system toggle, VoiceOver,
+  manual disclosure and multiple simultaneous moves were not exercised in the running app.
 - #397 (session settings during a turn) landed in #419 (`1da1ddb`): the mode changes at once during a turn and every
   other option from the next one (`SessionController.pendingConfig`, applied before the queue drains; a refusal pauses
   it), tested in Core and with a hosted pill; a mode confirmed during a turn shows a generic note (the owner's

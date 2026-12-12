@@ -202,18 +202,18 @@ Wave 3 now also depends on the core: #60 on #356, #317 on #355–#357, #318 on #
 
 Progress:
 
-- #357 (event and reducer only, ADR-0051) adds replay of `session.queueAppended` alongside `queueChanged`.
-  Swift Testing covers a snapshot without origins, a prompt with its origin and attachment, duplicate UUIDs,
-  snapshot replacement, restoration from SQLite, unknown versions and malformed prompts. No running-app check
-  or benchmark for this slice. The controller still writes snapshots. After #356 come the writers, reply task
-  IDs, submission and drain rules.
+- #357 (ADR-0051) writes one `session.queueAppended` per addition and builds `queueChanged` snapshots
+  inside the reserved log step. Tests hold the log to put another writer before an edit (also during close)
+  or dequeue, and Stop between reservation and execution, with both steering strategies. They compare live
+  state with SQLite replay. Swift Testing also covers a snapshot without origins, a prompt with its origin and
+  attachment, duplicate UUIDs, snapshot replacement, unknown versions and malformed prompts. No running-app check
+  or benchmark for this slice. Reply task IDs, submission and drain rules remain.
 - #355 (one log writer per session) is in review: `SessionLog` chains every append to a session's log; `SessionManager`
   keeps one per session id for the controller and its own appends (worktree outcomes, pull requests), and
   `SessionLibrary.record` is gone. A controller hands another writer's events to its transcript at once, reads events
   it missed from the store instead of failing with `outOfOrder`, loads history as a step of the log and builds the
   reopen baseline inside its step, after reading what was written to the store past the log; a foreign event it cannot
-  apply fails it at once. The manager drops a session's log when the session is deleted. Queue snapshots are still
-  built before their write step, so #357 moves them into the step before deliveries change the queue.
+  apply fails it at once. The manager drops a session's log when the session is deleted.
   `PersistenceStore.append(_ batches:)` writes to several sessions' logs in one transaction, for #317, which still has
   to add a step that joins two sessions' logs. Tested with Swift Testing (an append during Continue, with and without
   the log; a failed controller; the controller and the manager sharing one order; history waiting for an earlier step;

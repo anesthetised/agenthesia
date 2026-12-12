@@ -73,8 +73,8 @@ struct ComposerTests {
 
     @Test func pastedFilesBecomeAttachmentsAndTextIsInserted() throws {
         let view = FileTextView(usingTextLayoutManager: true)
-        var received: [URL] = []
-        view.onFiles = { received += $0 }
+        var received: [ComposerAttachment] = []
+        view.onAttachments = { received += $0 }
         let pasteboard = NSPasteboard(name: .init("composer-test-\(UUID())"))
         defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
@@ -83,8 +83,17 @@ struct ComposerTests {
         pasteboard.clearContents()
         let file = URL(filePath: "/tmp/composer.txt")
         pasteboard.writeObjects([file as NSURL])
-        #expect(view.takeFiles(from: pasteboard))
-        #expect(received == [file])
+        #expect(view.readSelection(from: pasteboard))
+        #expect(received == [.file(file)])
+    }
+
+    @Test func plainTextEditorAcceptsImagePasteAndDragTypes() {
+        let view = FileTextView(usingTextLayoutManager: true)
+        view.isRichText = false
+        for type in [NSPasteboard.PasteboardType.png, .tiff, .fileURL] {
+            #expect(view.readablePasteboardTypes.contains(type))
+            #expect(view.acceptableDragTypes.contains(type))
+        }
     }
 
     @Test func anInsertionGoesAtTheCaretOnLinesOfItsOwn() {
@@ -112,7 +121,7 @@ struct ComposerTests {
             onCommand: {
                 commands.append($0); return true
             },
-            onFiles: { _ in }
+            onAttachments: { _ in }
         )
         let coordinator = representable.makeCoordinator()
         let view = NSTextView()

@@ -26,6 +26,8 @@ public final class LiveSession {
     /// The draft a new session was started with (ADR-0040), held until it is submitted at the first idle state.
     /// It stays when startup fails or is cancelled, so the window can return it to the draft.
     public private(set) var initialPrompt: PromptDraft?
+    /// The first prompt's images leave staging only after a successful connection.
+    @ObservationIgnored private var initialImageFolder: URL?
     /// Where a new session works, once known; nil for a continued one.
     public private(set) var startPlace: StartPlace?
     /// The upstream (`origin/main`) being fetched before the worktree is created (ADR-0047).
@@ -404,10 +406,23 @@ public final class LiveSession {
             await self.controller?.close()
             await self.cleanup()
         }
-        guard let initialPrompt, let controller else { return }
-        try await controller.submit(
-            Self.content(initialPrompt.text, attachments: initialPrompt.attachments, checkout: checkout)
-        )
+        guard let initialPrompt, let controller, let initialImageFolder else { return }
+        let attachments = try initialPrompt.attachmentsForSubmission(in: initialImageFolder)
+        do {
+            try await controller.submit(
+                Self.content(initialPrompt.text, attachments: attachments.urls, checkout: checkout)
+            )
+        } catch {
+            // Submission can fail after appending the prompt but before publishing it. Keep the copies if
+            // the log contains a prompt or we cannot read it back. This was the session's first submission.
+            if !attachments.copies.isEmpty,
+                let saved = try? await SessionController.restore(id: controller.session.id, store: library.store()),
+                saved.queuedPrompts.isEmpty, !saved.transcript.items.contains(where: { $0.message?.role == .user })
+            {
+                for copy in attachments.copies { copy.discard() }
+            }
+            throw error
+        }
         self.initialPrompt = nil
         onInitialPromptSubmitted?()
         onInitialPromptSubmitted = nil
@@ -587,6 +602,10 @@ public final class LiveSession {
             )
             createdScratch = (id, workspace.workingDirectory)
         }
+        initialImageFolder =
+            directory == nil
+            ? workspace.workingDirectory
+            : SessionManager.imageFolder(for: id, in: scratchRoot ?? SessionWorkspace.defaultScratchRoot)
         workingDirectory = workspace.workingDirectory
         if let baseRevision = workspace.baseRevision,
             let worktree = SessionWorkspace.Worktree(

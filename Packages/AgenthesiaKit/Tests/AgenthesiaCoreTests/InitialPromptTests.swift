@@ -108,6 +108,69 @@ import Testing
         await owner.close()
     }
 
+    enum ImageFailure: CaseIterable { case collision, beforeAppend, afterAppend, replaced }
+
+    @Test(arguments: ImageFailure.allCases)
+    func failedImageSubmissionRollsBackOnlyItsOwnUncommittedCopies(_ failure: ImageFailure) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let file = fixture.project.appending(path: "external.txt")
+        let external = Data("external".utf8)
+        try external.write(to: file)
+        var draft = PromptDraft(text: "hello", attachments: [file])
+        let images = [Data("first".utf8), Data("second".utf8)]
+        for image in images { try draft.attachImage(image, extension: "png", in: nil) }
+        let owner = fixture.owner()
+        // Pause after choosing the working directory but before the first prompt.
+        let signInFile = fixture.directory.appending(path: "signed-in")
+        await owner.start(
+            directory: nil,
+            agent: try fixture.mock(["--auth", "--auth-file", signInFile.path]),
+            scratchRoot: fixture.directory.appending(path: "scratch"),
+            initialPrompt: draft
+        )
+        try #require(owner.signIn != nil)
+        let controller = try #require(owner.controller)
+        let folder = try #require(owner.workingDirectory)
+        let copies = draft.attachments.dropFirst().map { folder.appending(component: $0.lastPathComponent) }
+        let store = try await fixture.library.store()
+        if failure == .collision {
+            try external.write(to: copies[1])
+        } else {
+            controller.appendEvents = { events, id in
+                for event in events where event.kind == SessionEvent.kind {
+                    if case .promptMessage = try JSONDecoder().decode(SessionEvent.self, from: event.payload) {
+                        if failure == .afterAppend { _ = try await store.append(events, to: id) }
+                        if failure == .replaced { try external.write(to: copies[0], options: .atomic) }
+                        throw CocoaError(.fileWriteOutOfSpace)
+                    }
+                }
+                return try await store.append(events, to: id)
+            }
+        }
+        await owner.signIn(with: "mock-login")
+        await owner.close()
+        #expect(owner.errorMessage != nil)
+        #expect(owner.initialPrompt == draft)
+        #expect(try Data(contentsOf: file) == external)
+        #expect(try draft.attachments.dropFirst().map { try Data(contentsOf: $0) } == images)
+        let saved = try await SessionController.restore(id: controller.session.id, store: store)
+        #expect(saved.transcript.sequence > 0)
+        if failure == .afterAppend {
+            #expect(userContent(saved) == LiveSession.content("hello", attachments: [file] + copies, checkout: nil))
+            #expect(try copies.map { try Data(contentsOf: $0) } == images)
+        } else {
+            #expect(userContent(saved) == nil)
+            for (index, copy) in copies.enumerated() {
+                if (failure == .collision && index == 1) || (failure == .replaced && index == 0) {
+                    #expect(try Data(contentsOf: copy) == external)
+                } else {
+                    #expect(!FileManager.default.fileExists(atPath: copy.path))
+                }
+            }
+        }
+    }
+
     @Test func aFailedStartKeepsTheDraft() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

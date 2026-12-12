@@ -46,6 +46,31 @@ extension WorktreeDiscardTests {
         await manager.closeAll()
     }
 
+    @Test func anUnreadableAttachmentLocationKeepsTheSessionForRetry() async throws {
+        let fixture = try await fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let scratch = fixture.directory.appending(path: "scratch")
+        // A regular file in the directory's place makes lookup fail deterministically, even as root.
+        try Data().write(to: scratch)
+        let manager = SessionManager(
+            library: fixture.manager.library,
+            worktreesRoot: fixture.trees,
+            scratchRoot: scratch
+        )
+        let library = manager.library
+        let session = SessionRecord(
+            projectID: try await library.project(directory: fixture.repo).id,
+            agentInstallID: try await library.install(fixture.agent).id,
+            workingDirectory: fixture.repo.path
+        )
+        try await library.store().createSession(session)
+        await #expect(throws: POSIXError(.ENOTDIR)) { try await manager.delete(session) }
+        #expect(try await !isGone(session, in: manager))
+        try FileManager.default.removeItem(at: scratch)
+        try await manager.delete(session)
+        #expect(try await isGone(session, in: manager))
+    }
+
     @Test func aFailedRemovalDeletesNothing() async throws {
         let fixture = try await fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }

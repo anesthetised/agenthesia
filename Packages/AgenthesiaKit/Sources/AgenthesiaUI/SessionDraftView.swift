@@ -102,7 +102,8 @@ struct SessionDraftView: View {
                     attachments: $model.draft.attachments,
                     commands: [],
                     isEnabled: true,
-                    onSubmit: { _ in send() }
+                    onSubmit: { _ in send() },
+                    onAttachments: { model.attach($0) }
                 )
                 bottomRow
             }
@@ -110,10 +111,8 @@ struct SessionDraftView: View {
         .padding(12)
         .background(.bar, in: .rect(cornerRadius: 16))
         .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.separator) }
-        .dropDestination(for: URL.self) { urls, _ in
-            guard !needsAgent else { return false }
-            ComposerInput.add(urls, to: &model.draft.attachments)
-            return true
+        .dropDestination(for: ComposerAttachment.self, isEnabled: !needsAgent) { items, _ in
+            model.attach(items)
         }
     }
 

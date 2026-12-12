@@ -10,6 +10,7 @@ struct ComposerInput: View {
     let commands: [ACP.AvailableCommand]
     let isEnabled: Bool
     let onSubmit: (SessionController.SubmissionIntent) -> Void
+    var onAttachments: (([ComposerAttachment]) -> Void)?
     var attachmentsEditable = true
     var onRecall: () -> Void = {}
     var onStop: () -> Void = {}
@@ -32,7 +33,7 @@ struct ComposerInput: View {
                 text: $text,
                 isEditable: isEnabled && form?.takesText != false,
                 onCommand: { handle($0, matches: matches) },
-                onFiles: { if isEnabled && attachmentsEditable { Self.add($0, to: &attachments) } },
+                onAttachments: isEnabled && attachmentsEditable ? onAttachments : nil,
                 onShortcut: { handleShortcut($0, matches: matches) },
                 onKey: pickChoice,
                 focusRequests: focusRequests,
@@ -248,13 +249,13 @@ struct ComposerInsertion: Equatable {
     let text: String
 }
 
-/// A plain-text `NSTextView` that grows with its content and hands file drops and pastes to `onFiles`.
+/// A plain-text `NSTextView` that grows with its content and accepts pasted and dropped attachments.
 struct ComposerTextView: NSViewRepresentable {
     @Binding var text: String
     var isEditable: Bool
     /// Return true to consume a key command such as `insertNewline:`.
     var onCommand: (Selector) -> Bool
-    var onFiles: ([URL]) -> Void
+    var onAttachments: (([ComposerAttachment]) -> Void)?
     var onShortcut: (NSEvent) -> Bool = { _ in false }
     /// Return true to consume a key before the text view types it.
     var onKey: (NSEvent) -> Bool = { _ in false }
@@ -310,7 +311,7 @@ struct ComposerTextView: NSViewRepresentable {
 
     private func update(_ textView: FileTextView, coordinator: Coordinator) {
         coordinator.parent = self
-        textView.onFiles = onFiles
+        textView.onAttachments = onAttachments
         textView.onShortcut = onShortcut
         textView.onKey = onKey
         textView.isEditable = isEditable
@@ -364,7 +365,7 @@ struct ComposerTextView: NSViewRepresentable {
 
 /// Turns pasted and dropped files into attachments instead of inserting their paths.
 final class FileTextView: NSTextView {
-    var onFiles: ([URL]) -> Void = { _ in }
+    var onAttachments: (([ComposerAttachment]) -> Void)?
     var onShortcut: (NSEvent) -> Bool = { _ in false }
     var onKey: (NSEvent) -> Bool = { _ in false }
 
@@ -395,20 +396,33 @@ final class FileTextView: NSTextView {
         (before.isEmpty || before.hasSuffix("\n") ? "" : "\n") + text + "\n"
     }
 
-    override func paste(_ sender: Any?) {
-        if !takeFiles(from: .general) { super.paste(sender) }
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        ComposerAttachment.pasteboardTypes + super.readablePasteboardTypes
+    }
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        ComposerAttachment.pasteboardTypes + super.acceptableDragTypes
+    }
+
+    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if ComposerAttachment.pasteboardTypes.contains(type) { return takeFiles(from: pasteboard) }
+        if type == .URL, takeFiles(from: pasteboard) { return true }
+        return super.readSelection(from: pasteboard, type: type)
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        takeFiles(from: sender.draggingPasteboard) || super.performDragOperation(sender)
+        let pasteboard = sender.draggingPasteboard
+        if pasteboard.availableType(from: ComposerAttachment.pasteboardTypes) != nil {
+            return takeFiles(from: pasteboard)
+        }
+        return super.performDragOperation(sender)
     }
 
-    /// Passes the pasteboard's file URLs to `onFiles`; false when it holds none.
     func takeFiles(from pasteboard: NSPasteboard) -> Bool {
-        let urls =
-            pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        guard !urls.isEmpty else { return false }
-        onFiles(urls)
+        guard isEditable, let onAttachments else { return false }
+        let items = ComposerAttachment.read(pasteboard)
+        guard !items.isEmpty else { return false }
+        onAttachments(items)
         return true
     }
 }

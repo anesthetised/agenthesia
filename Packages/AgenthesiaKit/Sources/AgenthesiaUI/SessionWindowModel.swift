@@ -581,6 +581,7 @@ import os
     struct PendingDelete: Identifiable {
         let session: SessionRecord
         let summary: SessionManager.DeleteSummary
+        var hasProjectImages = false
         var id: UUID { session.id }
 
         var title: String { "Delete “\(session.title ?? "New Session")”?" }
@@ -598,7 +599,8 @@ import os
                 case .failedToStart: "This session failed to start."
                 case .history: nil
                 }
-            return [state, "Its history will be deleted. This cannot be undone."].compactMap(\.self)
+            let images = hasProjectImages ? "Its image attachment folder will be moved to the Trash." : nil
+            return [state, images, "Its history will be deleted. This cannot be undone."].compactMap(\.self)
                 .joined(separator: " ")
         }
 
@@ -611,7 +613,11 @@ import os
         do {
             let summary = try await sessions.deleteSummary(record)
             guard !closed else { return }
-            pendingDelete = PendingDelete(session: record, summary: summary)
+            pendingDelete = PendingDelete(
+                session: record,
+                summary: summary,
+                hasProjectImages: try sessions.projectImages(for: record.id) != nil
+            )
         } catch { showAlert("Cannot Delete the Session", error) }
     }
     /// Deletes the confirmed session; every window refreshes, and one that showed it returns to the draft.

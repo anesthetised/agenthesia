@@ -38,6 +38,11 @@ instead. The draft before a session exists is described in [session-start.md](se
 - Files and folders are added by dropping them on the card, by pasting them, or with Attach Files… (paperclip, ⇧⌘A),
   an open panel that allows several files and folders and starts in the session's working directory. Pasted or dropped
   files become attachments, never inserted paths.
+- Pasting or dropping an image without a file URL adds a file in the session's scratch folder
+  ([ADR-0018](../adr/0018-composer-attachments.md)). A file URL takes priority over its preview. Each item adds at
+  most one chip, in order. PNG, JPEG, GIF, WebP and HEIC keep their bytes. TIFF-only screenshots become lossless PNGs
+  so an agent can read them without a TIFF decoder. Plain text still goes into the editor. Removing a chip leaves
+  the live session's files in place until Delete. The first draft releases its temporary image when removed.
 - Each attachment is a chip: the file's icon and name, with a remove button (`Remove <name>`); the tooltip is the full
   path. Chips sit in one row that scrolls sideways. A file already attached is not added twice. There is no limit on
   the number or size of attachments.
@@ -238,6 +243,8 @@ such as Claude's AskUserQuestion, is answered from the composer, as in T3 Code (
   [queue.md](queue.md#recovery).
 
 ## Changes
+
+- 2026-12-12, #383: paste and drop images as file attachments, including in the first message.
 
 - 2026-11-19, #397 (live checks): the note on a mode confirmed during a turn rests on live checks of Claude and Codex
   (Kimi from sources, #420); a specific pending pill for Codex is parked in #421.

@@ -445,6 +445,7 @@ public struct RootView: View {
                 commands: form == nil ? session.transcript.commands : [],
                 isEnabled: !submitting,
                 onSubmit: submit,
+                onAttachments: { model.attach($0, to: session) },
                 attachmentsEditable: model.composer.editingQueueID == nil && form == nil,
                 onRecall: recallQueuedPrompt,
                 onStop: { Task { await model.stop() } },
@@ -457,12 +458,12 @@ public struct RootView: View {
         .padding(12)
         .background(.bar, in: .rect(cornerRadius: 16))
         .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.separator) }
-        .dropDestination(for: URL.self) { urls, _ in
-            guard model.composer.editingQueueID == nil, !submitting, model.dockedInput(session) == nil else {
-                return false
-            }
-            ComposerInput.add(urls, to: &model.composer.message.attachments)
-            return true
+        .dropDestination(
+            for: ComposerAttachment.self,
+            isEnabled: model.composer.editingQueueID == nil && !submitting && form == nil
+        ) { items, _ in
+            guard !submitting else { return }
+            model.attach(items, to: session)
         }
     }
 

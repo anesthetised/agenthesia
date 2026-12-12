@@ -140,8 +140,8 @@ returns the repository root as project directory, the selected directory as work
 `baseRevision` and the checked-out branch, or nil when detached, as `baseBranch`, with no branch, no worktree and no
 fetch; an unborn `HEAD` fails. No column marks it: `SessionManager.worksInProjectFolder` reads a session with a base
 revision whose working directory lies outside the worktrees root, a location `SessionWorkspace.Worktree` never matches,
-so merge, discard, push, Open Pull Request… and Delete Session's file removal all refuse or skip it; deleting one
-deletes only its history. Non-Git and scratch sessions have no base revision, so the test never reads them as such.
+so merge, discard, push, Open Pull Request… and Delete Session's worktree removal all refuse or skip it. Deleting
+one leaves the checkout intact. Non-Git and scratch sessions have no base revision, so the test never reads them as such.
 `SessionWindowModel.displaysProjectFolderSession` marks such a session for the views (what they then show is in
 [inspector.md](behavior/inspector.md) and [merge.md](behavior/merge.md)) and opens `SessionReview` with
 `inProjectFolder`, which drops the base branch so the review compares with `baseRevision`: the merge base with the
@@ -364,6 +364,15 @@ publishes the transcript. `PermissionCommand` (Core, pure) derives a shell call'
 after a request appears, including the next one after an answer, and the buttons look disabled meanwhile. The card
 shrinks the table's clip view; the table relayouts and follows the end, which a hosted test covers.
 [ADR-0042](adr/0042-allow-edits-in-this-worktree.md) (deferred) would add a pill while edits are allowed.
+
+`ComposerAttachment` reads file URLs and image data from pasteboard items in `FileTextView` and from the card's
+`Transferable` drop destination. Both feed `SessionWindowModel.attach`. `PromptDraft` owns temporary files for images
+in the first message. `LiveSession.connected` copies them into session scratch before submission, leaving the
+originals with the draft on failure. If copying fails, the attempt removes only the copies it created. If submission
+throws, it checks saved history first because the append can succeed before the controller fails. An unreadable
+log leaves the copies in place. Live pastes write to scratch directly. A session without a project uses its working
+directory. For project sessions `SessionManager.imageFolder` names a separate `attachments-<session UUID>` child of
+the scratch root. Delete moves that folder to the Trash and never looks up files by URI in the event log.
 
 The composer ([ADR-0018](adr/0018-composer-attachments.md)) is an `NSTextView`. Each session keeps its own unsent
 text, attachments and queue edit (`ComposerDraft`, in `SessionWindowModel.composerDrafts`) for as long as the window

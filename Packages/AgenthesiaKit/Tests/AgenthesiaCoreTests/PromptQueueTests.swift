@@ -931,20 +931,38 @@ private actor QueueGate {
     @Test func rejectedInjectionKeepsPreparedDraftAndQueueForRecovery() async throws {
         let (session, connection, store, directory) = try await live(strategy: .inject)
         defer { try? FileManager.default.removeItem(at: directory) }
+        let (stream, continuation) = AsyncStream<TurnEnd>.makeStream()
+        var ends = stream.makeAsyncIterator()
+        session.onTurnEnded = { continuation.yield($0) }
         try await session.submit([.init(text: "start")])
         await connection.waitForPrompts(1)
+        let id = try #require(session.runningTurnID)
         try await session.submit([.init(text: "queued")])
         await connection.rejectInjection()
         await #expect(throws: ACP.SteeringError.injectionUnsupported) {
             try await session.submit([.init(text: "draft")], intent: .allNow)
         }
+        let end = try #require(await ends.next(isolation: #isolation))
+        let message = String(describing: ACP.SteeringError.injectionUnsupported)
+        #expect(end.turnID == id && end.reason == .failed(message))
+        let events = try await store.events(in: session.session.id)
+        let failures = try events.compactMap { stored -> SessionEvent? in
+            guard stored.event.kind == SessionEvent.kind else { return nil }
+            let event = try JSONDecoder().decode(SessionEvent.self, from: stored.event.payload)
+            if case .failed = event { return event }
+            return nil
+        }
+        #expect(failures == [.failed(id: id, message: message)])
         #expect(session.status == .failed && session.queuePaused)
         #expect(session.queuedPrompts.map(\.text) == ["queued", "draft"])
         let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.transcript.activeTurn == nil)
         #expect(restored.queuedPrompts == session.queuedPrompts)
         #expect(restored.transcript.items.compactMap(\.message).count == 1)
         #expect(await connection.cancellationCount == 0)
         await session.close()
+        continuation.finish()
+        #expect(await ends.next(isolation: #isolation) == nil)
     }
 
     @Test func allNowIncludesMessagesReturnedByTheTurnItWaitsFor() async throws {

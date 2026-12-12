@@ -94,6 +94,7 @@ public final class LiveSession {
     @ObservationIgnored private var agentCommand: AgentCommand?
     /// Keeps an installed version in place until the agent's processes have exited (ADR-0036).
     @ObservationIgnored private var lease: AgentInstaller.Lease?
+    @ObservationIgnored private var signInTask: Task<Void, any Error>?
     @ObservationIgnored private var signInCancelled = false
     @ObservationIgnored private(set) var startup: Task<Void, Never>?
     @ObservationIgnored private var ending: Task<Void, Never>?
@@ -111,6 +112,9 @@ public final class LiveSession {
     @ObservationIgnored var catalog: AgentCatalog?
     /// How the session's agent reaches the agenthesia server (ADR-0049); set by `SessionManager`.
     @ObservationIgnored var mcp: MCPEndpoint?
+    @ObservationIgnored var launchTerminal: @MainActor (AgentCommand) async throws -> TerminalProcess = { command in
+        try await Task.detached { try TerminalProcess(launching: command) }.value
+    }
     @ObservationIgnored var startupTimeout = AgentLaunch.timeout
     // Test seam for a suspended environment lookup; production shares the login-shell resolver.
     @ObservationIgnored var environment = LiveSession.shellEnvironment
@@ -388,7 +392,7 @@ public final class LiveSession {
         let connection = agent.connection
         self.process = process
         self.connection = connection
-        guard !hasEnded else { await connection.close(); await cleanup(); return }
+        guard !hasEnded else { await connection.close(); return }
         logTask?.cancel()
         logTask = Task { [weak self] in
             for await _ in process.stderr {
@@ -474,9 +478,11 @@ public final class LiveSession {
             signInTerminal = nil
             if reason == .agentExited { await controller?.agentExited() }
             await controller?.close()
-            await cleanup()
+            // A sign-in process can still be launching. Join it before releasing its installation.
+            _ = await signInTask?.result
             // Only close can join startup here. Startup itself may be reporting a failure.
             if reason == .closed { await startup?.value }
+            await cleanup()
             await removeUnstartedWorktree()
         }
         ending = task
@@ -517,15 +523,20 @@ public final class LiveSession {
         signIn = request
         signInCancelled = false
         signInTerminal = nil
-        do {
+        let task = Task {
+            guard !hasEnded, !signInCancelled else { return }
             switch method {
             case .agent: try await authenticate(id)
             case .terminal(let terminal): try await signIn(on: terminal)
             case .unknown: signIn?.message = "Agenthesia does not support this sign-in method."
             }
-        } catch {
+        }
+        signInTask = task
+        // Report failure outside the task that didEnd joins.
+        do { try await task.value } catch {
             if !hasEnded { await fail(error) }
         }
+        signInTask = nil
         signIn?.pending = nil
     }
 
@@ -558,14 +569,14 @@ public final class LiveSession {
     private func signIn(on method: ACP.TerminalAuthMethod) async throws {
         guard var command = agentCommand, let controller else { return }
         await shutDownAgent()
-        guard !hasEnded else { return }
+        guard !hasEnded, !signInCancelled else { return }
         command.arguments += method.args ?? []
         command.environment = (command.environment ?? [:]).merging(method.env ?? [:]) { $1 }
         command.environment?["TERM"] = "xterm-256color"
         command.currentDirectory = URL(filePath: controller.session.workingDirectory)
         let process: TerminalProcess
         do {
-            process = try await Task.detached { try TerminalProcess(launching: command) }.value
+            process = try await launchTerminal(command)
         } catch {
             signIn?.message = "Cannot run the sign-in command: \(error.localizedDescription)"
             return

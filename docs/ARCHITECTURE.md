@@ -62,7 +62,8 @@ capability remains disabled.
 `LiveSession.state` goes from idle through startup, optional sign-in and connection to a single end (#356).
 `isStarting` tracks the launch task through the first submission. `didEnd` records the first reason (explicit close,
 failure or process exit), revokes the token and shares cleanup among concurrent callers. Close also waits for startup
-and the exit observer. A failed owner retains its error until dismissed or replaced by Continue.
+and the exit observer. Cleanup joins any sign-in attempt, including a terminal launch still in progress, before
+releasing the installed version. A failed owner retains its error until dismissed or replaced by Continue.
 
 `AgentLaunch` starts the process and adapter for a live session, Settings sign-in or a probe. The owner keeps both
 before calling its bounded `initialize`, so closing can interrupt the request. The controller also bounds
@@ -1249,7 +1250,8 @@ agent process ──stdout──▶ JSONRPC.Connection ──▶ ACP v1 adapter 
    Once `performTurn` has recorded `finished` or `failed`, it clears the running turn id and reports a `TurnEnd` to
    `SessionManager.turnEnded` on the main actor, before waiting for a delayed cancel or draining the queue. It carries
    the session and turn ids, first prompt's origin, stop reason or error, and the last assistant message of that turn.
-   Even a cancelled turn reports once. A failure that prevents the terminal write reports the error in memory.
+   Even a cancelled turn reports once. When a steering send breaks the connection, the active turn records the
+   original failure before reporting it. If the log cannot accept the terminal write, the error is reported in memory.
    The sidebar's `completedTurns` still excludes cancellations and failures.
 3. *The queue coordinator.* Prompt-queue operations (`submit`, resume, send-now, edits, drain) run through
    `SessionController.coordinateQueue`, which chains them one at a time on a second task (`queueTask`). Before building a queue snapshot it waits for the session's log to

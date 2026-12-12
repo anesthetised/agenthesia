@@ -831,6 +831,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             do { _ = try await injectionTask?.value } catch {
                 if !(error is CancellationError && status == .stopping) { throw error }
             }
+            if let failure { throw failure }
             var events = [try SessionEvent.finished(id: id, reason: reason).storedEvent()]
             if !admitted, !unsentPrompts.isEmpty {
                 events.append(try SessionEvent.promptsNotSent(turnID: id, prompts: unsentPrompts).storedEvent())
@@ -882,14 +883,19 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                 report(.finished(.cancelled))
                 throw CancellationError()
             }
-            if status != .failed {
-                try await record([
+            // A failed steering send can close the connection while prompt is still waiting.
+            // Record its original cause, not the cancellation that wakes prompt.
+            let cause = failure ?? error
+            let message = String(describing: cause)
+            try await record(
+                [
                     try SessionEvent.queuePaused(true).storedEvent(),
-                    try SessionEvent.failed(id: id, message: String(describing: error)).storedEvent(),
-                ])
-                report(.failed(String(describing: error)))
-            }
-            throw await fail(error)
+                    try SessionEvent.failed(id: id, message: message).storedEvent(),
+                ],
+                failingTurn: id
+            )
+            report(.failed(message))
+            throw await fail(cause)
         }
     }
 
@@ -1220,14 +1226,26 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     private func enqueue(_ events: [NewEvent]) -> Task<Void, any Error> { enqueue { events } }
 
     /// Writes as a step of the session's log; `build` runs in the step, after every earlier write was applied.
-    private func enqueue(_ build: @escaping @MainActor () async throws -> [NewEvent]) -> Task<Void, any Error> {
+    private func enqueue(
+        failingTurn: UUID? = nil,
+        _ build: @escaping @MainActor () async throws -> [NewEvent]
+    ) -> Task<Void, any Error> {
         // MainActor reentrancy does not serialize async writes. Capture and replace the tail BEFORE awaiting.
         let previous = tail
         let append = appendEvents
         let id = session.id
         let task = log.run {
             try await previous?.value
-            guard self.status != .failed else { throw SessionError.invalidState }
+            if let failingTurn {
+                // Only the active turn can still be failed after a connection error. Check for a
+                // broken log or a terminal event another writer already committed before appending.
+                if self.failure != nil { try await self.load() }
+                guard self.turnID == failingTurn, self.reduced.activeTurn == failingTurn else {
+                    throw SessionError.invalidState
+                }
+            } else if self.status == .failed {
+                throw SessionError.invalidState
+            }
             let events = try await build()
             let stored: [StoredEvent]
             do {
@@ -1310,8 +1328,8 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         try? await store.updateTitle(proposed, of: session.id)
     }
 
-    private func record(_ events: [NewEvent]) async throws {
-        let task = enqueue(events)
+    private func record(_ events: [NewEvent], failingTurn: UUID? = nil) async throws {
+        let task = enqueue(failingTurn: failingTurn) { events }
         do { try await task.value } catch {
             throw await fail(error)
         }

@@ -200,7 +200,9 @@ Progress:
   on 2026-12-12 that each `initialize` and `session/new` gets 20 seconds, including retries. Interactive sign-in and
   history replay have no deadline. #60 still has to fail a child on an authentication challenge.
   Swift Testing covers success, refusal, rejection, Stop before and after sending, close, process exit, storage
-  failure, a delayed cancel, origin on drain and MCP token lifetime. MockAgent scenarios withhold replies to
+  failure, a delayed cancel, origin on drain and MCP token lifetime. A rejected steering send leaves one failure
+  in SQLite before the manager hears about it. Closing during a terminal launch keeps the installed MockAgent
+  version leased until the child exits. MockAgent scenarios withhold replies to
   `initialize`, `session/new` and a retry after sign-in. A Continue timeout keeps the transcript readable.
   The window model retries the same command after an initialization timeout and sends the restored draft once.
   Checked the Debug app in temporary homes with MockAgent, computer use and the app-check helpers. The light

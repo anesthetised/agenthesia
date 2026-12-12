@@ -165,7 +165,8 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
 - The toolbar button and the Session menu item read `Cancel Startup` (⇧⌘E).
 - If the agent asks to sign in ([ADR-0033](../adr/0033-agent-sign-in.md)), the sign-in panel replaces the card, the
   message stays above it, and the button still reads `Cancel Startup`; after sign-in succeeds the session starts and the first
-  message is submitted.
+  message is submitted. Cancelling startup during terminal sign-in keeps the installed version in use until the
+  terminal process exits, even if the terminal has yet to appear.
 
 ## Failed or cancelled start
 
@@ -196,7 +197,7 @@ Continuing a saved session (Continue, ⇧⌘C) does not go through the draft; se
 ## Changes
 
 - 2026-12-12, #356. A startup timeout returns the draft and names the unanswered request and its time limit.
-
+  Cancelling startup also waits for a terminal sign-in that is still launching.
 - 2026-11-20, #353: the sign-in button reads `Cancel Startup` instead of `End Session`, which Settle Session replaces ([ADR-0050](../adr/0050-settled-is-the-users-decision.md)).
 - 2026-11-09, #227: blank and restored windows keep the draft; the session board shows on ⌘0, the Overview row and
   after the displayed session is deleted.

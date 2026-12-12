@@ -107,6 +107,10 @@ observers rather than test code; in the core group alone it was 17% busy. The ho
 views, "sleep then reset a counter" FSEvents fixtures, "sleep, then cancel the turn" orderings in the ACP tests, and
 elapsed-time upper bounds. Open: the structural option (owner's decision) and several consecutive green CI runs.
 
+**#440 (native sidebar selection test).** In two of six hosted runs, the Settled table had both rows and the
+model already selected the right session, but AppKit applied the selection by the next 100 ms sample. Loading
+the displayed history can finish after the click updates selection. The test waits for both observable changes.
+
 **#428 (shell cleanup and review diff).** The shell fixture writes its child's PID before exiting. The test now
 triggers the timeout when the collector reaps the leader. A one-second delay before spawning the child reproduced
 the missing PID file with the old 500 ms timeout. The review test renders both updates before scrolling, then

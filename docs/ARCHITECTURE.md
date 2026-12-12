@@ -455,9 +455,11 @@ those in a turn and those whose queue is about to start one (`SessionSidebar.isW
 bounce between queued turns. `SessionSidebar.needsYou` is the pure list of the rows that need the user, which the menu
 bar reads; `SessionSidebarColumn.liveRows` is the value its animation watches. The column reads `model.sidebar` once
 and passes it to `SessionSidebarList` and `SidebarShelves`: a view that read it itself would be updated by its own
-observation, outside the column's animated transaction, and the move would not animate. The Working shelf keeps its
-`List` mounted at no height while it has no rows, so a row that moves there is inserted into a table that exists, which
-animates; a table made for the row would show it a few frames late. A query change never animates: an
+observation, outside the column's animated transaction. The column compares the previous and current row IDs
+(`LiveRows.arrivals`) and clears the animation on the receiving list, including the Working header and shelf height.
+The source keeps the spring unless it also receives a row. This avoids clipping the first header and row as the shelf
+grows or fading in a returning row after it has left Working. The empty Working `List` stays mounted at zero height
+so the first row need not wait for a new table. A query change never animates. An
 `.animation(nil, value: sidebarQuery)` sits inside the column's spring and inside the shelves' own.
 Each row carries its project (`nil` while unknown). `ProjectBadge.initials` draws a row's badge; its tint is a 64-bit
 FNV-1a hash of the name, since `hashValue` changes per launch. `SidebarReason` (Core, pure) derives a row's reason from

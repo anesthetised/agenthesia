@@ -203,14 +203,28 @@ import Testing
         defer { fixture.close() }
         let owner = try #require(fixture.manager.owners.first)
         let id = AnyHashable(try #require(owner.sessionID))
-        #expect(SessionSidebarColumn.liveRows(fixture.model.sidebar) == [[id], []])
+        let idle = SessionSidebarColumn.liveRows(fixture.model.sidebar)
+        #expect(idle == .init(active: [id]))
         let controller = try #require(owner.controller)
         let turn = Task { await owner.send("slow") }
         while controller.status == .idle { await Task.yield() }
-        #expect(SessionSidebarColumn.liveRows(fixture.model.sidebar) == [[], [id]])
+        let running = SessionSidebarColumn.liveRows(fixture.model.sidebar)
+        #expect(running == .init(working: [id]))
+        #expect(running.arrivals(from: idle) == (false, true))
         await owner.stop()
         await turn.value
+        #expect(SessionSidebarColumn.liveRows(fixture.model.sidebar).arrivals(from: running) == (true, false))
         await fixture.manager.closeAll()
+    }
+
+    @Test func onlyTheReceivingListSkipsTheSpringEvenWhenTwoRowsTradePlaces() {
+        typealias Rows = SessionSidebarColumn.LiveRows
+        let before = Rows(active: [1, 2], working: [3])
+        #expect(Rows(active: [1], working: [2, 3]).arrivals(from: before) == (false, true))
+        #expect(Rows(active: [1, 3], working: [2]).arrivals(from: before) == (true, true))
+        #expect(Rows(active: [2, 1, 4], working: [3]).arrivals(from: before) == (false, false))
+        #expect(Rows(working: [4]).arrivals(from: Rows()) == (false, true))
+        #expect(Rows().arrivals(from: before) == (false, false))
     }
 
     @Test func theMoveAnimatesUnlessReduceMotionIsOnOrASearchFilters() {
@@ -224,8 +238,7 @@ import Testing
         defer { fixture.close() }
         fixture.model.showingSetup = true
         await fixture.settle()
-        // The empty shelf keeps its list at no height, so the row's move is an insertion into a table that exists,
-        // which the table animates; a list made for the row would show it only a few frames later.
+        // Reuse the empty table so the first row can appear with its header.
         let shelf = try #require(fixture.sidebarTables(includingEmpty: true).first { $0.numberOfRows == 0 })
         #expect(fixture.sidebarTables().count == 1)
         let owner = try #require(fixture.manager.owners.first)

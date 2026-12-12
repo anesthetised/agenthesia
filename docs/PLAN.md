@@ -388,7 +388,7 @@ the first-run, text-size and VoiceOver items.
 | 2 | #377 Keyboard: the gaps that need the mouse today | `agent:light` | — |
 | 2 | #379 Review: revert a file | `agent:light` | — |
 | 2 | #381 Sidebar: the agent on a row and a card | `agent:light` | #352 |
-| 2 | #383 Composer: paste images as attachments | `agent:light` | — |
+| 2 | #383 Composer: paste images as attachments (implemented, verification below) | `agent:light` | — |
 | 3 | #399 Composer: keep drafts across a relaunch (an ADR first: ADR-0026 says drafts are not restored) | `agent:strong` | — |
 | 3 | #400 Refresh the README screenshots after the sidebar and attention changes | `agent:light` | #352, #353, #376 |
 | 2 | #385 Rename a session; date headers in Settled | `agent:light` | #353 |
@@ -409,6 +409,16 @@ The issues of this milestone touch views, not the session core, so they run besi
 
 Progress:
 
+- #383 (2026-12-12) adds image paste and drop to the draft and live composer. An image without a file URL
+  becomes a scratch file and an ordinary link ([ADR-0018](adr/0018-composer-attachments.md)). Swift Testing uses
+  private pasteboards and item providers for text, file previews, mixed items, PNG, JPEG, TIFF and corrupt data.
+  MockAgent checks cover retry after cancellation, link order, Archive, Continue and cleanup with and without a
+  project. Local lint and package tests passed with the two transcript Copy tests skipped to preserve the general
+  pasteboard. The full suite and coverage are left to CI. Checked in the Debug app with a temporary nonactivating
+  entry point, an isolated home, MockAgent and the production `RootView` in `OffscreenWindow`, in light and dark.
+  TIFF paste in the first message and PNG paste in a live session used a private pasteboard. Return sent each
+  image alone, with one scratch link and an empty composer afterwards. The system Paste menu, physical dragging,
+  system prompts and VoiceOver were not checked.
 - #388 (2026-12-12) moved [review](behavior/review.md), [session sign-in](behavior/session-start.md#session-sign-in),
   [notifications, the Dock and quitting](behavior/notifications.md) out of ARCHITECTURE.md. Checked against Swift
   sources, test cases and ADRs. No new running-app checks. The behavior index still waits for #376.

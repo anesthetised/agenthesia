@@ -73,16 +73,39 @@ extension SessionManager {
                 }
             }
         }
+        if let images = projectImages(for: id) { try trash(images) }
         for owner in owners where owner.sessionID == id { await end(owner) }
         try await library.store().deleteSession(id)
         logs[id] = nil
         deletedIDs.insert(id)
     }
 
+    /// A project session never writes clipboard data to the user's checkout or its worktree. Only this
+    /// dedicated scratch child belongs to us, regardless of which files its history links to.
+    static func imageFolder(for id: UUID, in root: URL) -> URL {
+        root.appending(component: "attachments-\(id)", directoryHint: .isDirectory)
+    }
+
+    package func projectImages(for id: UUID) -> URL? {
+        let folder = Self.imageFolder(for: id, in: scratchRoot)
+        guard let values = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+            values.isDirectory == true, values.isSymbolicLink == false
+        else { return nil }
+        return folder
+    }
+
+    package func imageFolder(for session: SessionRecord, withoutProject: Bool) -> URL {
+        if withoutProject, let folder = scratchFolder(of: session) { return folder }
+        return Self.imageFolder(for: session.id, in: scratchRoot)
+    }
+
     /// The folder of a session without a project, only when it lies directly in the scratch root: a stored path
     /// anywhere else is never touched (ADR-0048).
     func scratchFolder(of session: SessionRecord, project: ProjectRecord) -> URL? {
-        guard project.isScratch(scratchPath: scratchPath) else { return nil }
+        project.isScratch(scratchPath: scratchPath) ? scratchFolder(of: session) : nil
+    }
+
+    private func scratchFolder(of session: SessionRecord) -> URL? {
         let folder = URL(filePath: session.workingDirectory, directoryHint: .isDirectory)
         guard folder.deletingLastPathComponent().path == scratchPath,
             !folder.pathComponents.contains(where: { $0 == "." || $0 == ".." })

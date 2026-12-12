@@ -6,11 +6,60 @@ import Workspace
 /// idle for the first time.
 public struct PromptDraft: Equatable, Sendable {
     public var text: String
-    public var attachments: [URL]
+    public var attachments: [URL] {
+        didSet {
+            if !staged.isEmpty { staged = staged.filter { attachments.contains($0.key) } }
+        }
+    }
+
+    /// The first prompt can outlive a failed launch. Its temporary files belong to the draft, never to the
+    /// failed session. Copies of the draft (including the held prompt) share their lifetime.
+    private final class StagedImage: Sendable, Equatable {
+        let url: URL
+        init(_ url: URL) { self.url = url }
+        deinit { unlink(url.path) }
+        static func == (lhs: StagedImage, rhs: StagedImage) -> Bool { lhs === rhs }
+    }
+    private var staged: [URL: StagedImage] = [:]
 
     public init(text: String = "", attachments: [URL] = []) {
         self.text = text
         self.attachments = attachments
+    }
+
+    /// A live session has a scratch folder. Before Send there is no session yet (ADR-0040).
+    package mutating func attachImage(_ data: Data, extension ext: String, in folder: URL?) throws {
+        let directory = try folder.map(Self.prepareFolder) ?? FileManager.default.temporaryDirectory
+        let name = UUID().uuidString.suffix(12).lowercased()
+        let url = directory.appending(component: "Image-\(name).\(ext)")
+        try data.write(to: url, options: .withoutOverwriting)
+        attachments.append(url)
+        if folder == nil { staged[url] = StagedImage(url) }
+    }
+
+    /// Copy only our own staged files. A failed submission leaves the originals available for another start.
+    func attachmentsForSubmission(in folder: URL) throws -> [URL] {
+        guard !staged.isEmpty else { return attachments }
+        let directory = try Self.prepareFolder(folder)
+        return try attachments.map { url in
+            guard staged[url] != nil else { return url }
+            let destination = directory.appending(component: url.lastPathComponent)
+            try FileManager.default.copyItem(at: url, to: destination)
+            return destination
+        }
+    }
+
+    private static func prepareFolder(_ folder: URL) throws -> URL {
+        try FileManager.default.createDirectory(
+            at: folder,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        // A session folder replaced by a symlink must never redirect a paste into a checkout.
+        guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        return folder
     }
 
     /// Nothing to send: no attachments and only whitespace.

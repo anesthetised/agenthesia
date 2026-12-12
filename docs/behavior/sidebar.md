@@ -193,13 +193,15 @@ Right-click on a row:
   first: `Delete “<title>”?` with what goes besides the history (`This session was merged.`, `This session was
   discarded.`, `This session still has a worktree with 2 uncommitted files and 1 commit on <branch>; they will be
   deleted.`, `Its folder “<name>” with 3 files will be moved to the Trash.` for a session without a project, `This
-  session failed to start.` when it stored nothing), then `Its history will be deleted. This cannot be undone.`, and
-  `Delete` / `Cancel`. The worktree and its branch, or the folder, go first; if that fails nothing is deleted and
+  session failed to start.` when it stored nothing). A project session with [pasted images](composer.md#attachments)
+  adds `Its image attachment folder will be moved to the Trash.` ([ADR-0018](../adr/0018-composer-attachments.md)).
+  The confirmation ends with `Its history will be deleted. This cannot be undone.` and `Delete` / `Cancel`.
+  The worktree and its branch and any scratch folder go first. If removal fails, the history stays and
   `Cannot Delete the Session` shows the error. A window showing the session goes to the board. Live rows have no
   such item: a session is settled first.
 - `Discard Worktree…` is absent on a `No project` row. It is disabled for a session in the project folder
   ([ADR-0043](../adr/0043-sessions-in-the-project-folder.md)), and the Session menu's item says why: `This session works
-  in the project folder`; deleting such a session deletes only its history, never the checkout. It is enabled when the
+  in the project folder`; deleting such a session leaves the checkout untouched. It is enabled when the
   session has a worktree Agenthesia created and no outcome yet (or a merge left its worktree behind), and it is not starting, merging or being
   discarded. It asks first: `Discard the worktree of “<title>”?` with what will be lost (`2 uncommitted files and 1
   commit on <branch> will be deleted. This cannot be undone.`, then, when the branch was pushed, `The remote branch
@@ -217,6 +219,8 @@ is `Settle the session first`. Each change refreshes the window's history; other
 their next refresh, and a finished deletion triggers one in every window.
 
 ## Changes
+
+- 2026-12-12, #383: Delete names the image attachment folder when it goes to the Trash.
 
 - 2026-12-12, #423: a row appears immediately on arrival in either list. The Working header appears with its first row.
 

@@ -42,3 +42,19 @@ edits, and `fs/read_text_file` refuses it because it is outside the session's ro
   transcript shows the attachment's name; the link in the event log is the one that was sent.
 - A dropped file that exists only in the checkout reaches the agent with its checkout path, outside the
   session's roots. Copying it into the worktree is a separate decision.
+
+## Amendment (2026-12-12, #383): images without a file URL
+
+- Status: Accepted
+- Related: [0040](0040-composer-first-session-start.md), [0044](0044-delete-and-archive-sessions.md),
+  [0048](0048-sessions-without-a-project.md)
+
+An image copied or dragged without a file URL needs a file for its `resource_link`. A session without a project
+uses its scratch working directory. For a project session the app owns `~/.agenthesia/scratch/attachments-<session UUID>`.
+This keeps pasted files out of the checkout, the worktree and Git, and keeps the links valid across Continue and
+Archive. Delete moves the session's scratch folder to the Trash. It never follows attachment links to decide what
+to remove.
+
+Before a session exists, the draft owns temporary files. The first submission copies them into that session's
+scratch folder once the agent is connected. A failed or cancelled start can return the original files with the
+draft. Drafts remain transient and the event log and ACP messages still contain only ordinary file links.

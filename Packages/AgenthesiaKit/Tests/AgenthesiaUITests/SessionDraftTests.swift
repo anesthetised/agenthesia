@@ -782,6 +782,119 @@ import Testing
         await fixture.remove()
     }
 
+    @Test func removingADraftImageCleansUpOnlyTheTemporaryFile() async throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let png = try ComposerAttachmentTests.data(.png)
+        let original = fixture.directory.appending(path: "photo.png")
+        try png.write(to: original)
+        model.attach([.file(original), .image(png, extension: "png"), .file(original)])
+        #expect(model.draft.attachments.count == 2)
+        let image = try #require(model.draft.attachments.last)
+        #expect(try Data(contentsOf: image) == png)
+        model.draft.attachments.removeAll()
+        #expect(!FileManager.default.fileExists(atPath: image.path))
+        #expect(try Data(contentsOf: original) == png)
+        await fixture.remove()
+    }
+
+    @Test func aSymlinkInPlaceOfTheImageFolderDoesNotRedirectAPasteOrDelete() async throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        model.draftDirectory = fixture.directory
+        model.draftAgent = try fixture.mock()
+        model.draft.text = "hello"
+        model.startDraft()
+        let owner = try #require(model.owner)
+        await owner.startup?.value
+        let controller = try #require(owner.controller)
+        let session = controller.session
+        let folder = fixture.sessions.imageFolder(for: session, withoutProject: false)
+        let outside = fixture.directory.appending(path: "outside")
+        let fm = FileManager.default
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        try fm.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: folder, withDestinationURL: outside)
+        model.attach([.image(try ComposerAttachmentTests.data(.png), extension: "png")], to: controller)
+        #expect(model.errorMessage?.contains("Cannot attach") == true && model.composer.message.isEmpty)
+        #expect(try fm.contentsOfDirectory(atPath: outside.path).isEmpty)
+        await fixture.sessions.end(owner)
+        fixture.sessions.trash = { _ in Issue.record("Unexpected Trash operation") }
+        try await fixture.sessions.delete(session)
+        #expect(fm.fileExists(atPath: outside.path))
+        await fixture.remove()
+    }
+
+    @Test(arguments: [false, true])
+    func aCancelledImageDraftRetriesInItsOwnScratchFolder(withoutProject: Bool) async throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let project = fixture.directory.appending(path: "project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let original = project.appending(path: "original.png")
+        let png = try ComposerAttachmentTests.data(.png)
+        try png.write(to: original)
+        model.draftDirectory = project
+        model.draftWithoutProject = withoutProject
+        model.draftAgent = try fixture.mock(["--auth", "--auth-file", fixture.directory.appending(path: "auth").path])
+        model.attach([.image(png, extension: "png"), .file(original)])
+        let staged = try #require(model.draft.attachments.first)
+        #expect(model.canStartDraft && model.draft.text.isEmpty)
+        model.startDraft()
+        let cancelled = try #require(model.owner)
+        await cancelled.startup?.value
+        #expect(model.signIn != nil)
+        await model.endSession()
+        await model.returnToDraft()
+        #expect(model.draft.attachments == [staged, original])
+        #expect(try Data(contentsOf: staged) == png)
+
+        model.draftAgent = try fixture.mock(["--reopen"])
+        model.startDraft()
+        let owner = try #require(model.owner)
+        await owner.startup?.value
+        let controller = try #require(owner.controller)
+        try await waitUntil { controller.status == .idle && controller.transcript.items.count > 1 }
+        let prompt = try #require(controller.transcript.items.compactMap(\.message).first { $0.role == .user })
+        let session = controller.session
+        let folder = fixture.sessions.imageFolder(for: session, withoutProject: withoutProject)
+        let saved = folder.appending(component: staged.lastPathComponent)
+        #expect(prompt.content == [.resourceLink(.file(saved)), .resourceLink(.file(original))])
+        #expect(try Data(contentsOf: saved) == png)
+        let root = fixture.directory.appending(path: "scratch").resolvingSymlinksInPath()
+        #expect(folder.deletingLastPathComponent().resolvingSymlinksInPath().path == root.path)
+        #expect((session.workingDirectory == folder.path) == withoutProject)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: project.path) == ["original.png"])
+
+        model.composer.editingQueueID = UUID()
+        model.attach([.image(png, extension: "png")], to: controller)
+        #expect(model.composer.message.isEmpty && SessionManager.fileCount(in: folder) == 1)
+        model.composer.editingQueueID = nil
+        model.attach([.image(png, extension: "png")], to: controller)
+        let second = try #require(model.composer.message.attachments.first)
+        #expect(second != saved && second.deletingLastPathComponent().path == folder.path)
+        #expect(try Data(contentsOf: second) == png)
+        #expect(await owner.submit("", attachments: [second]))
+        try await waitUntil { controller.status == .idle && controller.transcript.items.count >= 4 }
+        await fixture.sessions.end(owner)
+        try await fixture.sessions.library.store().setArchived(.now, of: session.id)
+        #expect(try Data(contentsOf: saved) == png)
+        let resumed = try #require(fixture.sessions.resume(session))
+        await resumed.startup?.value
+        #expect(resumed.isLive)
+        #expect(try Data(contentsOf: second) == png)
+        await fixture.sessions.end(resumed)
+        await model.refresh()
+        await model.requestDelete(session)
+        let pending = try #require(model.pendingDelete)
+        #expect(pending.message.contains("image attachment folder") == !withoutProject)
+        fixture.sessions.trash = { try FileManager.default.removeItem(at: $0) }
+        try await fixture.sessions.delete(session)
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        #expect(try Data(contentsOf: original) == png)
+        await fixture.remove()
+    }
+
     @Test func aFailedStartReturnsTheDraftWithItsError() async throws {
         let fixture = try Fixture()
         let model = fixture.model

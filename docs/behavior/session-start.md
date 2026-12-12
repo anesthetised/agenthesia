@@ -33,7 +33,9 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
   goes while the first message fades in at the top of the column (0.3 s; none under Reduce Motion). A failed or cancelled start returns the draft with the heading and the centered
   card at once.
 - Text editing, attachments (Attach, drop, paste) and Return work as in a live session's composer, see
-  [composer.md](composer.md). The draft has no slash commands and no config controls other than the hint pills.
+  [composer.md](composer.md). A pasted or dropped image without a file URL stays with the draft through a failed or
+  cancelled start. When the agent connects, the first message links to a copy in the session's scratch folder
+  ([ADR-0018](../adr/0018-composer-attachments.md)). The draft has no slash commands and no config controls other than the hint pills.
 - **No agent.** Once the installed agents are read, if none is installed or listed and no custom command is picked,
   the card shows, in place of the text field and its bottom row (Attach, hint pills, Send), the secondary line `Add an
   agent to start a session.` and a prominent `Add Agent…` button that opens Settings → Agents
@@ -205,6 +207,8 @@ Continuing a saved session (Continue, ⇧⌘C) does not go through the draft; se
 [ADR-0017](../adr/0017-continue-saved-sessions.md).
 
 ## Changes
+
+- 2026-12-12, #383: a draft keeps pasted images during startup and on retry.
 
 - 2026-12-12, #388: documented session sign-in, retry and the two cancellation actions.
 - 2026-11-20, #353: the sign-in button reads `Cancel Startup` instead of `End Session`, which Settle Session replaces ([ADR-0050](../adr/0050-settled-is-the-users-decision.md)).

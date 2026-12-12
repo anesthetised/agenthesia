@@ -388,6 +388,9 @@ The issues of this milestone touch views, not the session core, so they run besi
 
 Progress:
 
+- #388 (2026-12-12) moved [review](behavior/review.md), [session sign-in](behavior/session-start.md#session-sign-in),
+  [notifications, the Dock and quitting](behavior/notifications.md) out of ARCHITECTURE.md. Checked against Swift
+  sources, test cases and ADRs. No new running-app checks. The behavior index still waits for #376.
 - #395 (reads outside the session's folders) landed: `SessionFileSystem` reads through a `ScopedFileAccess` whose only
   root is `/`, so every check but the scope stays, caps a read at 16 MiB, and writes keep the session's roots with the
   error `Writes are limited to the session's folders: <roots>`

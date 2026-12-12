@@ -59,23 +59,24 @@ leaves no worktree behind), prepares the workspace, creates metadata, and starts
 the ACP v1 adapter with filesystem access, form elicitation and terminal auth enabled; the `terminal`
 capability remains disabled.
 
-Sign-in follows [ADR-0033](adr/0033-agent-sign-in.md). When `session/new`, `session/load` or
-`session/resume` answers `-32000`, `SessionController` returns to `ready` without writing anything,
-keeping the connection and profile, and throws `authenticationRequired`. `LiveSession` then publishes
-`signIn` with the agent's methods; the session counts as *Needs input*, posts a notice, and the manager
-treats it as starting, so it cannot be discarded or merged. An agent method calls `authenticate` on the
-open connection and then `SessionController.retry`, which repeats only the session request. A terminal
-method closes the connection, stops the agent, and runs the agent's command with the method's `args` and
-`env` (plus `TERM=xterm-256color`) as a `TerminalProcess` in the session's working directory, exposed to the
-UI as `SignInTerminal`; status 0 launches the agent again and starts or reopens the session on the new
-connection. Another `-32000` returns to the method list with a message. Cancel stops the attempt (the
-terminal's process group, or the agent for an agent method, which the next attempt launches again);
-closing the session also stops the terminal and waits for it. The window replaces the composer with
-`SignInPanel` and shows the terminal in a sheet hosting SwiftTerm's `TerminalView`, which feeds the
-command's output stream and sends typing and size changes back.
+**Session sign-in** ([ADR-0033](adr/0033-agent-sign-in.md), [behavior](behavior/session-start.md#session-sign-in)).
+On `-32000` from `session/new`, `session/load` or `session/resume`, `SessionController` drops buffered startup updates
+and returns to `ready` without writing history. It retains the connection and profile and throws
+`authenticationRequired`. `LiveSession` publishes the profile's methods in `signIn` for `SignInPanel` and flags
+the catalog entry if any. Sign-in counts as `needsInput` for attention and as startup for the manager's merge
+and discard guards. Both authentication methods reuse the prepared workspace.
 
-Settings sign-in follows [ADR-0038](adr/0038-pre-session-sign-in.md). `AgentSignIn` owns a separate
-process in an empty temporary directory, initializes with terminal authentication enabled, and runs
+- An agent method calls `authenticate` on the open connection. `SessionController.retry` repeats only the session
+  request because authentication can be connection-bound.
+- A terminal method closes the connection, stops the agent and runs its command as a `TerminalProcess` with
+  the method's `args` and `env` and `TERM=xterm-256color` in the session directory. `SignInTerminal` bridges I/O and
+  resizes to SwiftTerm through `TerminalHost`. Exit status 0 triggers a fresh agent, initialization and session request.
+
+Another `-32000` restores the sign-in state. `cancelSignIn` stops the terminal process group or shuts down the agent
+(a later agent method reconnects). `LiveSession.close` awaits terminal termination. The install lease spans restarts.
+
+**Settings sign-in** ([ADR-0038](adr/0038-pre-session-sign-in.md), [behavior](behavior/agents-settings.md#sign-in)).
+`AgentSignIn` owns a separate process in an empty temporary directory, initializes with terminal auth enabled and runs
 the selected agent or terminal method without creating a session or worktree. The installed version's
 lease is held through all processes and cleanup. Initialization has a 20-second timeout; interactive
 sign-in remains cancellable. Terminal success reconnects and initializes, then every successful flow
@@ -168,12 +169,11 @@ and `SessionWorkspace.worktreeBase` names what it shows. Send with a nonempty `P
 submitted. `LiveSession.initialPrompt` holds it in memory (not in the queue, which belongs to a session record) until
 the session is idle for the first time: `connected`, after `session/new` or after sign-in, submits it with intent
 `whenReady` like a typed prompt, and a failed submission fails startup.
-If startup fails or is cancelled (Cancel Startup, End Session at sign-in), the owner is no longer live and still
+If startup fails or is cancelled, including during sign-in, the owner is no longer live and still
 holds its prompt; `SessionWindowModel.abandonedStart` reports it, and `RootView` calls `returnToDraft`, which puts
 the prompt back into the draft with the owner's error and ends the owner, so the sidebar does not list it.
-A session row's New Session in Project is `SessionWindowModel.newSession(in:)`, and Settle Session
-`SessionWindowModel.settle(_:)` (#275): End Session for that row's own owner, available while
-`SessionRow.canSettle(owner.activity)` holds (idle, done, failed).
+A session row's New Session in Project calls `SessionWindowModel.newSession(in:)`. The row's
+`SessionWindowModel.settle(_:)` targets its own owner, gated by `SessionRow.canSettle(owner.activity)`.
 
 Mode, model and effort hints (ADR-0040's amendment) are applied at start. `AgentCatalog.configHints` keeps, per
 `AgentCatalog.Choice`, the select options with category `mode`, `model` or `thought_level` (effort) from the agent's
@@ -205,9 +205,9 @@ is a one-item `TranscriptSource` that renders the prompt with `LiveTranscriptSou
 `SessionWorkspace.prepare(onFetch:)` while ADR-0047's fetch runs, and `startPlace` (`newWorktree`, `projectFolder` or
 `newFolder`, ADR-0048) once the checkout is known, before the install check.
 
-A start that fails or is closed before its record exists (Cancel Startup or End Session at sign-in, an agent that
-exits during `initialize`) removes the worktree and branch its `LiveSession` made (#176). The record is written
-when the agent accepts `session/new`, so `LiveSession.removeUnstartedWorktree` asks the store and does nothing when a
+A start that fails or is closed before its record exists, including at sign-in, triggers cleanup of the worktree
+and branch its `LiveSession` made (#176). The record is written when the agent accepts `session/new`, so
+`LiveSession.removeUnstartedWorktree` asks the store and does nothing when a
 record exists; only a worktree created by that owner in that start is ever considered, never a saved or continued
 session's or a non-Git project's folder. `SessionWorkspace.removeUntouched` then reuses the discard code: it
 removes the worktree and branch only when `discardSummary` finds no uncommitted or untracked path and no commit
@@ -570,49 +570,57 @@ it is reported to `LiveTranscript.onPositionChange` on a later main-queue turn a
 Its click and Session → Jump to Latest (`canJumpToLatest`) call `jumpToLatest()`, which counts a
 request (`jumpRequests`, as ⌘L counts `composerFocusRequests`); `LiveTranscript` answers it with
 `TranscriptTableController.scrollToEnd()`, without animation, which resumes following and, through the viewport
-check, clears a waiting Done. A live session is failed
-only when it is no longer connected and has an error, so one rejected prompt does not mark it. End Session (or Cancel Startup)
-closes an owner and removes it, after which its session is listed as saved history; an owner whose
-startup, process or controller failed stays listed with its error until it is ended or continued, except a
-new session whose startup failed before its first prompt was submitted, which returns to the draft (ADR-0040).
+check, clears a waiting Done.
+
+One rejected prompt leaves the connection live. A failed owner stays listed until settled or continued, except
+when a failed start returns the unsent first prompt to the draft (ADR-0040). Cancelling startup calls
+`SessionManager.end` without settling.
 The Session menu routes actions through the focused window's `SessionWindowModel`; its items and shortcuts are in the
 behavior documents ([sidebar](behavior/sidebar.md#navigation), [composer](behavior/composer.md),
-[queue](behavior/queue.md), [transcript](behavior/transcript.md), [merge](behavior/merge.md)). Commands are disabled
-without an eligible selection in the focused window. `SessionSidebar.numberedRows` is the pure mapping behind
+[queue](behavior/queue.md), [transcript](behavior/transcript.md), [review](behavior/review.md), [merge](behavior/merge.md)).
+Commands require an eligible selection in the focused window. `SessionSidebar.numberedRows` is the pure mapping behind
 ⌘1…⌘9 (ADR-0046) and `SessionWindowModel.numberedSessions` pads it to nine items; `composerFocusRequests` moves the
 first responder to the composer's text view, as `searchFocused` does for the sidebar field. The sidebar uses native
 single selection, sharing the same row identity with keyboard navigation; the new-session form has no selected row.
 History refresh follows completed startup, after the session record is persisted; an early session ID
 alone must not leave Continue disabled after a later process exit.
 
-Notifications and the Dock badge follow [ADR-0030](adr/0030-notification-activation-and-identity.md).
-`SessionAttention` (Core) derives `AttentionNotice`s from the manager's owners and
-`SessionManager.shownSessionIDs`, diffs them with what it posted, and drives an `AttentionSink`; the
-delegate creates it with `SystemAttention` (UI, `UserNotifications` and the Dock tile) inside an app bundle.
-The Dock tile follows [ADR-0031](adr/0031-app-icon-and-dock-tile.md): `AttentionSink.setDock(badge:live:)`
-reaches `SystemAttention`, which draws `AppIcon` (UI) into the tile while sessions are live, one star each, and
-removes it otherwise. The app icon itself is the layered
-`App/AppIcon.icon`, which the system composes for each icon style.
+**Notifications and the Dock** ([ADR-0030](adr/0030-notification-activation-and-identity.md),
+[ADR-0031](adr/0031-app-icon-and-dock-tile.md), [behavior](behavior/notifications.md)). Inside the app bundle
+`SessionApplicationDelegate` connects Core's `SessionAttention` to `SystemAttention`, the UI implementation of
+`AttentionSink` backed by `UserNotifications` and the Dock. `RootView` reports the session in each active window
+(`SessionManager.setShown`), independently of whether the transcript follows the end.
+`SessionAttention` observes the owners and `shownSessionIDs`, then diffs derived `AttentionNotice` IDs against
+those posted. Requests are keyed by request ID, sign-in and failure by session, completion by session and turn
+count. Acknowledged failures stay suppressed until recovery. Posting waits for the authorization request to
+return and uses the latest snapshot. `SystemAttention` clears pending and delivered notices at launch.
+
+`SystemAttention` routes a tap via `agenthesia://session/<id>` (`App/Info.plist`) to `RootView`'s `onOpenURL`.
+`WindowTarget` parses the URL for selection only (`SessionWindowModel.activate`). Decisions bypass activation.
+`SessionAttention.decide` rechecks the pending request and one-time option by session and request ID.
+`AttentionSink.setDock(badge:live:)` carries separate counts for `.needsInput` and all nonfailed owners.
+`SystemAttention` caches the last `DockIconState` to avoid redundant redraws. `DockTileRenderer` hosts `AppIcon`
+while the live count is positive and otherwise removes the custom view so macOS composes `App/AppIcon.icon`.
+
 The menu bar item ([ADR-0046](adr/0046-session-board-and-menu-bar.md), [behavior](behavior/menu-bar.md)) is a
 `MenuBarExtra` scene in `App/` holding two UI views, `SessionMenuBarLabel` and `SessionMenuBarContent`, which read
 `SessionManager` and rebuild when it changes. `SessionMenu` derives the entries from `SessionSidebar.needsYou` and the
 Working section (`LiveSession.reason`; `PlanProgress.current` or `SessionSidebar.shelfTime`), a session opens through
 its `WindowTarget` URL as a notification does, and an option answers through `SessionController.answerPermission`.
-`PermissionChoice` (Core, pure) is the Open-first rule: a request that edits files offers Open before the agent's
-options, and so does a command the board cuts (`PermissionCommand.isCutOnBoard`); the session board reuses it without
-`openAlways`. `WindowPresence` counts the visible main-capable windows from AppKit's
-window notifications, so that Open Agenthesia shows only when none is open. Hosted views cannot test a `MenuBarExtra`:
-the views are tested by their size and the entries as data, and the item itself in the running app.
-Windows report the session they show while their scene appears active. A tap opens
-`agenthesia://session/<id>` (declared in `App/Info.plist`), which `RootView` handles with `onOpenURL`.
+`PermissionChoice` (Core, pure) derives the menu's choices with `openAlways` and the [board's](behavior/board.md)
+from diff content and `PermissionCommand.isCutOnBoard`. `WindowPresence` counts visible main-capable windows from
+AppKit window notifications. Tests cover view sizes and entries as data. Only the running app can exercise the system
+item itself (see [M16](PLAN.md#m16-multi-agent-workflow-2026-11-07) for the scope of those checks).
 
-Closing a window only detaches it and stops its file observation; closing a transcript view only
-detaches its display driver. On quit the delegate asks for confirmation only if owners are working or
-need input, naming their count. Cancel leaves every owner running. After confirmation (or immediately
-for idle/failed owners), the delegate uses `terminateLater` and closes every owner concurrently: each
-closes ACP and drains controller writes, terminates the process group, and waits for startup if it was
-in flight. Unexpected process exit and observable controller failure also
-trigger cleanup.
+**Window close and quit** ([ADR-0026](adr/0026-app-wide-session-manager.md),
+[behavior](behavior/notifications.md#quitting)). Closing a window detaches it, clears its shown session and stops
+file observation. Closing a transcript view detaches its display driver. `SessionApplicationDelegate` can terminate
+immediately only with no owners, merges or Settings sign-in. Its `confirmQuit` seam can veto termination before
+cleanup begins. Otherwise it returns `terminateLater` and replies once, after `AgentCatalog.closeSignInForQuit`
+and `SessionManager.closeAll`. The manager awaits merges even in saved history, then closes owners concurrently.
+Each `LiveSession.close` closes ACP, drains controller writes and terminates the process group, repeating cleanup
+after awaiting startup in case launch was in flight. Unexpected process exit and controller failure also trigger
+cleanup.
 
 ## The agenthesia MCP socket
 
@@ -732,68 +740,44 @@ and a path restored to its base has no entry. Browsing stops when the displayed 
 its window closes, rather than when the agent process ends; Continue keeps the same session's files
 across its startup.
 
-*Review Changes* ([ADR-0041](adr/0041-review-pane.md)) is a pane of the detail column: ⌃⌘R in the Session menu
-(*Hide Review* while it is shown) and Review in the inspector toggle it, and Escape closes it while it has focus and no
-text is selected. It takes the file pane's slot in `DetailPanes`: `SessionWindowModel.showingReview` decides which of
-the two the slot holds, opening a file hides the review, and hiding the review brings back the file the user had open.
-The hidden one keeps its state. The slot keeps the file pane's rules (240 pt minimum, hidden below a 480 pt column, the
-inspector gives way first) with its own remembered width, `reviewWidth`, 560 pt by default. The transcript and the
-composer stay live beside it. The pane shows what is compared (`Changes against <base>`, with `WatchErrorNotice` when
-watching failed), the native file list (at most a third of the pane's height; `ReviewFileRow`: path, status, rename
-source, line counts and a viewed mark), the selected file's diff and a footer with Merge… and the viewed count
-(`2 of 5 viewed`). `SessionWorkspace.review` compares the current working tree with
-`merge-base refs/heads/<baseBranch> HEAD` ([ADR-0032](adr/0032-worktree-merge-and-discard.md)), including staged,
-unstaged and nonignored untracked files. It retains rename sources and reports a missing base branch explicitly.
-Without `baseBranch`, or while `baseBranch` does not contain `baseRevision` (ADR-0047), it compares with
-`baseRevision`, or HEAD for legacy sessions with neither. Paths are relative to
-the selected working directory.
+**Review** ([ADR-0041](adr/0041-review-pane.md), [behavior](behavior/review.md)).
+`SessionWindowModel` owns Core's `SessionReview` for the displayed session. `showingReview` and `reviewWidth`
+control the file slot in `DetailPanes`. Hiding the pane retains the model. Session replacement or window closure
+ends the review. `RootView` owns the shared merge sheet.
 
-Core's window-owned `SessionReview` retains selection while that path still differs. The pane refreshes from
-`SessionFiles.indexRevision`, sharing filesystem, Git metadata, ACP and manual invalidation with the file list. Only
-the selected file is loaded: its immutable base blob is size-checked before reading, and the current side uses
-`SessionFileDocument`. Both sides require UTF-8 without NUL bytes and the same 2 MiB limit; unsupported files show a
-notice. Captured canonical roots cannot broaden through a symlink. A refresh reads the selected file before replacing
-anything: an equal `Document` changes nothing, so neither the selection nor the scroll position moves. While the diff
-view has text selected (`SessionReview.hasSelection`; the view owns the selection itself), a changed or vanished file
-is held (`isHolding`) and the pane shows `File changed · Show latest`; Show latest or clearing the selection applies
-it, and the list keeps updating meanwhile. Selecting another file replaces the diff despite a selection.
+`SessionWorkspace.review` compares the working tree with `merge-base refs/heads/<baseBranch> HEAD`
+([ADR-0032](adr/0032-worktree-merge-and-discard.md)), including staged, unstaged and nonignored untracked files.
+It retains rename sources, scopes paths to the selected directory and fails explicitly for a missing named branch.
+With no base branch (including project-folder sessions) or while that branch lacks the starting commit
+([ADR-0047](adr/0047-worktrees-from-the-fetched-upstream.md)), it uses `baseRevision`, falling back to HEAD for
+legacy sessions with neither. `SessionReview.refresh` computes optional `SessionWorkspace.changeStats` against
+that same snapshot revision. A counting failure never fails review.
 
-The diff is `DiffTextView` (`ReviewDiff.swift`), a read-only, selectable TextKit 1 `NSTextView` with contiguous layout,
-so line positions are exact. `RenderedDiff.make` runs `UnifiedDiff.make`, `UnifiedDiff.highlight` (line tints and
-changed words) and `UnifiedDiff.parse` off the main actor; text line `i` is `DiffLine` `i`, and the view keeps each
-line's start offset, so a selection maps to lines (for Ask agent, #215). A `DiffGutter` ruler draws each line's old and
-new number. A new document replaces the text in place once it is rendered, keeps the nearest line at the top and ends
-the selection; the view's identity depends only on the pane, so transcript frames do not touch it. A 5,000-line file
-rewritten (10,001 diff lines) renders off the main actor in 0.2–0.4 s and shows and draws in 30–50 ms; the first
-scroll to its end lays out the rest in 0.15–0.3 s (`ReviewDiffTests`, on a loaded machine). Session replacement or window
-closure ends the review.
+`SessionReviewPane` refreshes on `SessionFiles.indexRevision`, sharing filesystem, Git metadata, ACP and manual
+invalidation. Only the selected file is loaded. The immutable base blob is size-checked before reading and the
+current side uses `SessionFileDocument`. Both require UTF-8 without NUL bytes and at most 2 MiB per side.
+Canonical roots cannot broaden through symlinks. Refresh and read tokens reject stale results. A refresh retains
+a still-differing path and compares the new `Document` before replacing anything. Equal documents do not invalidate
+the view. The view owns text selection and reports only `hasSelection` to Core, which can hold a changed or
+vanished document separately from the updated list until `showLatest()` or deselection.
 
-Viewed marks and line counts (#214). `ViewedMarks` (Core) holds a mark per path with a `Fingerprint` of what was
-viewed: status, and size and modification time from `lstat` of the working file. `SessionReview.refresh` reads the
-fingerprints of the marked files off the main actor and `keep(matching:)` drops every mark whose fingerprint differs or
-whose file left the list (`ViewedMarks.surviving`, a pure function); a `touch` clears a mark too. The row's button
-(`SessionReview.toggleViewed`) and ⌥⌘V (*Mark Viewed and Go to Next* in the Session menu, enabled while the pane is
-shown and a file is selected; `SessionReview.markSelectedViewedAndAdvance`) set marks, and ⌥⌘V then selects the next
-unviewed file after the selected one, wrapping round. `SessionWindowModel` owns one `ViewedMarks` per session, so marks
-survive closing the pane and reviewing another session in the window; closing the window, a merge or relaunching ends
-them, and they never reach the append-only log. Marks do not affect Merge. The list's counts are
-`SessionWorkspace.changeStats(in:baseRevision:)` with the review snapshot's own merge base, read on each refresh; a
-failure to count leaves the list without counts and does not fail the review.
+`RenderedDiff.make` runs `UnifiedDiff.make`, `highlight` and `parse` off the main actor. Text line `i` maps to
+`DiffLine` `i`. `DiffTextView` uses contiguous TextKit 1 layout for exact positions in `DiffGutter` and anchors
+a replacement to the top line's new-file position. The view's identity is independent of transcript frames.
+In the [#213 measurements](plan-archive.md#m15-uiux-redesign-2026-10-29), a 5,000-line rewrite (10,001 diff lines)
+rendered off the main actor in 0.16–0.4 s, displayed in 30–50 ms and laid out to the end on first scroll in 0.15–0.27 s
+(`ReviewDiffTests` on a loaded machine).
 
-Ask agent (#215). With lines selected in the diff, *Ask Agent* in the footer, at the top of the diff's context menu
-and in the Session menu (⌥⌘A, free among every key equivalent in the app) calls `SessionWindowModel.askAgent()`. Only
-the diff view knows its selection, so `ReviewDiffView` hands the model its `DiffTextView` (`reviewDiff`, weak).
-`DiffTextView.lines(in:lineStarts:)`, a pure function, grows the selection to whole text lines (one that ends at a
-line's start leaves that line out), and `quote(stale:)` passes those lines to `DiffQuote.make`, which drops hunk
-headers and lists one range per hunk. The quote is marked `(from an earlier version; lines may have moved)` while the
-diff is held (`SessionReview.isHolding`). The model stores it as a `ComposerInsertion` (an id and the text) and asks
-for composer focus; `ComposerTextView` inserts each new insertion once with `FileTextView.insertBlock`, at the end of
-the composer's selection so that selected text stays, on lines of its own, as an undoable edit that writes the draft
-binding. A queued message being edited is the composer's text, so the quote goes there. Nothing is sent. Ask agent is
-disabled, with the reason in its help text, while the displayed session cannot take a prompt
-(`promptUnavailableReason`: the composer card is replaced by the Continue card, as for saved history or an ended
-session, or is not shown), and without a selection. *Merge…* in the pane and *Merge into <base>…* in the Session menu open the merge sheet, which
-`RootView` presents.
+`SessionWindowModel` keeps `ViewedMarks` per session in memory, outside the event log and merge eligibility.
+`toggleViewed` records a path's status, size and modification time (`lstat` semantics).
+`markSelectedViewedAndAdvance` uses `nextUnviewed`. Refresh reads marked paths' fingerprints off the main actor
+and `keep(matching:)` drops missing or changed entries.
+
+`SessionWindowModel.askAgent()` reads the selection through its weak `reviewDiff` reference.
+`DiffTextView.lines(in:lineStarts:)` maps the UTF-16 range to whole lines. `DiffQuote.make` uses parsed line
+positions and `SessionReview.isHolding` to build a plain-text quote. The model requests composer focus and
+publishes a `ComposerInsertion` with a unique ID. `ComposerTextView` applies it once through
+`FileTextView.insertBlock` to the current draft binding, including a queue edit, without submitting a prompt.
 
 **Push after merge** ([ADR-0045](adr/0045-push-and-pull-requests.md)). `SessionManager.mergeCheck` adds the base
 branch's remote to `.ready` (`SessionWorkspace.pushRemote`, from ADR-0047's `upstream(of:in:)`; nil without an upstream
@@ -854,8 +838,7 @@ with the work ([ADR-0039](adr/0039-t3-style-window-layout.md), amendment). `Plan
 `PlanProgress` (Core, pure) counts the completed entries and picks the first in progress, reduced to one line like a
 sidebar reason; the working line and the Working row's reason read it. `TranscriptState` clears `plan` when a turn
 starts, so the plan is always the current or the last turn's. The Changes section reads `SessionFiles.changeStats`;
-Merge is disabled when `SessionFiles.hasNoChanges` (the list is current, without an error, and empty), also in the
-Session menu and the review pane; while the list loads or failed, the merge sheet decides. `WatchErrorNotice` shows
+`SessionFiles.hasNoChanges` gates [Merge](behavior/merge.md) across the inspector, menu and review. `WatchErrorNotice` shows
 with `SessionFiles.watchError`. The Workspace block's Show in Finder and Open in Editor go through `EditorHandoff`
 with an empty path, and the Agent section's Context and Cost come from `ContextUsage`.
 

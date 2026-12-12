@@ -38,29 +38,35 @@ import Testing
         let model = SessionWindowModel(sessions: sessions)
         await model.refresh()
         await model.showHistory(first)
-        let host = NSHostingView(rootView: RootView(model: model))
+        var appeared = false
+        let host = NSHostingView(rootView: RootView(model: model).onAppear { appeared = true })
         let window = OffscreenWindow(size: .init(width: 1600, height: 600))
         window.contentView = host
         window.orderFront(nil)
         defer { model.close(); window.close() }
-        // The window applies its remembered shelf states when it appears; Settled is collapsed by default.
-        for _ in 0..<10 { await Task.yield(); host.layoutSubtreeIfNeeded() }
+        func waitForLayout(_ condition: () -> Bool) async throws {
+            try await waitUntil {
+                host.layoutSubtreeIfNeeded()
+                return condition()
+            }
+        }
+        // Opening the window applies its remembered shelf states; expand Settled afterwards.
+        try await waitForLayout { appeared }
         model.settledShelfExpanded = true
-        // The footer list takes a second pass to measure its height cap.
-        for _ in 0..<30 { await Task.yield(); host.layoutSubtreeIfNeeded() }
-        // The seeded history is the Settled footer's list of two rows; the top list holds the changed files.
-        let table = try #require(descendant(in: host) { $0.numberOfRows == 2 })
-        try #require(table.selectedRow >= 0)
+        var settled: NSTableView?
+        try await waitForLayout {
+            settled = self.descendant(in: host) { $0.numberOfRows == 2 }
+            return settled.map { $0.selectedRow >= 0 } ?? false
+        }
+        let table = try #require(settled)
         let firstRow = table.selectedRow
         await model.showHistory(second)
-        for _ in 0..<10 { await Task.yield(); host.layoutSubtreeIfNeeded() }
-        #expect(table.selectedRow >= 0 && table.selectedRow != firstRow)
+        try await waitForLayout { table.selectedRow >= 0 && table.selectedRow != firstRow }
         table.selectRowIndexes(IndexSet(integer: firstRow), byExtendingSelection: false)
-        for _ in 0..<20 { await Task.yield(); host.layoutSubtreeIfNeeded() }
-        #expect(model.sidebarSelection == AnyHashable(first.id))
-        #expect(model.displayed?.session.id == first.id)
+        try await waitForLayout {
+            model.sidebarSelection == AnyHashable(first.id) && model.displayed?.session.id == first.id
+        }
         model.showingSetup = true
-        for _ in 0..<10 { await Task.yield(); host.layoutSubtreeIfNeeded() }
         #expect(model.sidebarSelection == nil)
     }
 

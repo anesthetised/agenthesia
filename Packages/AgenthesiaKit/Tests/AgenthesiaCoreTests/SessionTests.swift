@@ -56,6 +56,62 @@ private func rawUpdate(_ update: ACP.SessionUpdate, session: String = "s") throw
 }
 
 @Suite(.timeLimit(.minutes(1))) struct TranscriptTests {
+    @Test func queueAppendsReplayAlongsideWholeQueueSnapshots() async throws {
+        let fixture = try Fixture()
+        let session = try await fixture.seed()
+        try await fixture.store.createSession(session)
+        let draft = QueuedPrompt(content: [.init(text: "draft")])
+        // A queueChanged payload written before prompts had an origin.
+        let legacy = """
+            {"queueChanged":{"_0":[{"id":"\(draft.id)","content":[{"type":"text","text":"draft"}]}]}}
+            """
+        let message = QueuedPrompt(
+            content: [.init(text: "see file"), .resourceLink(.init(uri: "file:///a", name: "a"))],
+            origin: .session(id: UUID(), turnID: UUID())
+        )
+        let append = try SessionEvent.queueAppended(message)
+        #expect(append.kind == "session.queueAppended")
+        #expect(append.formatVersion == 1)
+        #expect(try JSONDecoder().decode(QueuedPrompt.self, from: append.payload) == message)
+
+        let events = [
+            NewEvent(kind: "session.event", payload: Data(legacy.utf8)),
+            try SessionEvent.queuePaused(true).storedEvent(),
+            append,
+            try SessionEvent.queueAppended(QueuedPrompt(id: draft.id, content: [.init(text: "stale")])),
+        ]
+        _ = try await fixture.store.append(events, to: session.id)
+        var state = TranscriptState()
+        for event in try await fixture.store.events(in: session.id) { try state.apply(event) }
+        #expect(state.queuedPrompts == [draft, message])
+        #expect(state.queuePaused && state.items.isEmpty && state.activeTurn == nil)
+        #expect(state.unsupportedEvents == 0)
+
+        // A snapshot replaces the queue. A removed id can be appended again.
+        _ = try await fixture.store.append(
+            [try SessionEvent.queueChanged([message]).storedEvent(), try SessionEvent.queueAppended(draft)],
+            to: session.id
+        )
+        let restored = try await SessionController.restore(id: session.id, store: fixture.store).transcript
+        #expect(restored.queuedPrompts == [message, draft])
+        #expect(restored.sequence == 6 && restored.queuePaused)
+    }
+
+    @Test func queueReplaySkipsFutureVersionsButRejectsAMalformedPrompt() async throws {
+        let fixture = try Fixture()
+        let session = try await fixture.seed()
+        try await fixture.store.createSession(session)
+        let events = try await fixture.store.append(
+            [2, 1].map { NewEvent(kind: "session.queueAppended", formatVersion: $0, payload: Data("{}".utf8)) },
+            to: session.id
+        )
+        var state = TranscriptState()
+        try state.apply(events[0])
+        #expect(state.unsupportedEvents == 1)
+        #expect(throws: DecodingError.self) { try state.apply(events[1]) }
+        #expect(state.sequence == 1 && state.queuedPrompts.isEmpty)
+    }
+
     @Test func accumulatesCommandOutputOutsideMeta() async throws {
         let fixture = try Fixture()
         let session = try await fixture.seed()

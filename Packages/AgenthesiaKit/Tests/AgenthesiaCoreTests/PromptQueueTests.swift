@@ -15,6 +15,7 @@ private actor QueueConnection: ACP.AgentConnection {
     var waiter: CheckedContinuation<ACP.StopReason, any Error>?
     var rejectsInjection = false
     var cancelGate: QueueGate?
+    var failCancel = false
     var injectionGate: QueueGate?
     let strategy: ACP.SteeringStrategy
     init(strategy: ACP.SteeringStrategy = .interruptAndSend) { self.strategy = strategy }
@@ -55,10 +56,14 @@ private actor QueueConnection: ACP.AgentConnection {
     func cancel(_ sessionId: ACP.SessionID) async throws {
         cancellationCount += 1
         await cancelGate?.suspend()
+        if failCancel { throw QueueFailure() }
         finish(.cancelled)
     }
     func suspendInjection(on gate: QueueGate) { injectionGate = gate }
-    func suspendCancellation(on gate: QueueGate) { cancelGate = gate }
+    func suspendCancellation(on gate: QueueGate, failing: Bool = false) {
+        cancelGate = gate
+        failCancel = failing
+    }
     func setConfigOption(
         _ configId: ACP.ConfigOptionID,
         to value: ACP.ConfigValue,
@@ -111,6 +116,17 @@ private actor QueueGate {
         let connection = QueueConnection(strategy: strategy)
         try await session.start(connection: connection, client: .init(name: "test", version: "1"))
         return (session, connection, store, directory)
+    }
+
+    private func turnEnds(_ session: SessionController) -> AsyncStream<TurnEnd>.Iterator {
+        let (stream, continuation) = AsyncStream<TurnEnd>.makeStream()
+        var reported = Set<UUID>()
+        session.onTurnEnded = { end in
+            #expect(!reported.contains(end.turnID))
+            reported.insert(end.turnID)
+            continuation.yield(end)
+        }
+        return stream.makeAsyncIterator()
     }
 
     @Test(arguments: [false, true]) func emptyQueueAllowsFreshReturnAfterErrorOrContinue(reopen: Bool) async throws {
@@ -300,18 +316,19 @@ private actor QueueGate {
     @Test func manualStopAndRefusalRequireExplicitResume() async throws {
         let (session, connection, _, directory) = try await live()
         defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
         try await session.submit([.init(text: "start")])
         await connection.waitForPrompts(1)
         try await session.submit([.init(text: "later")])
         try await session.stop()
-        while session.status != .idle { await Task.yield() }
+        #expect(await ends.next(isolation: #isolation)?.reason == .finished(.cancelled))
         #expect(session.queuePaused && session.queuedPrompts.count == 1)
         #expect(await connection.prompts.count == 1)
         try await session.resumeQueue()
         await connection.waitForPrompts(2)
         try await session.submit([.init(text: "after refusal")])
         await connection.finish(.refusal)
-        while session.status != .idle { await Task.yield() }
+        #expect(await ends.next(isolation: #isolation)?.reason == .finished(.refusal))
         #expect(session.queuePaused && session.queuedPrompts.count == 1)
         await session.close()
     }
@@ -385,14 +402,33 @@ private actor QueueGate {
         }
     }
 
+    @Test func aDrainedTurnReportsItsSourceAndRefusal() async throws {
+        let (session, connection, _, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
+        let origin = QueuedPrompt.Origin.delivery(taskID: UUID())
+        let prompt = QueuedPrompt(content: [.init(text: "result")], origin: origin)
+        try await session.log.append([try SessionEvent.queueChanged([prompt]).storedEvent()]).value
+        try await session.resumeQueue()
+        await connection.waitForPrompts(1)
+        let id = try #require(session.runningTurnID)
+        await connection.finish(.refusal)
+        let end = try #require(await ends.next(isolation: #isolation))
+        #expect(end.origin == origin && end.reason == .finished(.refusal))
+        #expect(end.turnID == id && session.runningTurnID == nil)
+        await session.close()
+    }
+
     @Test func fatalFailureKeepsQueueAndContinueRequiresResume() async throws {
         let (session, connection, store, directory) = try await live()
         defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
         try await session.submit([.init(text: "start")])
         await connection.waitForPrompts(1)
         try await session.submit([.init(text: "kept")])
         await connection.breakTurn()
-        while session.status != .failed { await Task.yield() }
+        #expect(await ends.next(isolation: #isolation)?.reason == .failed(String(describing: QueueFailure())))
+        #expect(session.status == .failed)
         #expect(session.queuePaused && session.queuedPrompts.count == 1)
         await #expect(throws: SessionController.SessionError.invalidState) { try await session.resumeQueue() }
         await session.close()
@@ -486,11 +522,23 @@ private actor QueueGate {
             }
         }
         await gate.waitUntilEntered()
+        let (stream, continuation) = AsyncStream<TurnEnd>.makeStream()
+        var reported = false
+        session.onTurnEnded = {
+            reported = true
+            continuation.yield($0)
+        }
         await connection.rejectTurn()
         await errorWrite.waitUntilEntered()
+        #expect(!reported)
         #expect(session.status == .stopping)
         #expect(await connection.prompts.count == 1)
         await errorWrite.open()
+        // The result is committed and reported even though the wire cancel is still blocked.
+        var ends = stream.makeAsyncIterator()
+        let end = try #require(await ends.next(isolation: #isolation))
+        #expect(end.reason == .failed(String(describing: RPCError.internalError("Rejected prompt"))))
+        #expect(session.status == .stopping)
         await gate.open()
         try await operation.value
         if steering {
@@ -522,6 +570,8 @@ private actor QueueGate {
         }
         await connection.rejectTurn()
         await gate.waitUntilEntered()
+        var ends: [TurnEnd] = []
+        session.onTurnEnded = { ends.append($0) }
         let close = closing ? Task { await session.close() } : nil
         if closing { while session.status != .closed, !Task.isCancelled { await Task.yield() } }
         await gate.open()
@@ -533,6 +583,9 @@ private actor QueueGate {
             #expect(session.status == .failed && session.errorMessage != nil)
             await session.close()
         }
+        #expect(ends.count == 1)
+        let message = closing ? String(describing: RPCError.internalError("Rejected prompt")) : session.errorMessage
+        #expect(ends.first?.reason == message.map(TurnEnd.Reason.failed))
     }
 
     @Test(arguments: [false, true]) func promptErrorCancelsPendingRequestsDurably(failResolution: Bool) async throws {
@@ -954,11 +1007,12 @@ private actor QueueGate {
     @Test func stopBeforeWirePromptRequeuesAndMarksComposedMessagesNotSent() async throws {
         let (session, connection, store, directory) = try await live()
         defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
         try await session.submit([.init(text: "working")])
         await connection.waitForPrompts(1)
         try await session.submit([.init(text: "queued")])
         try await session.stop()
-        while session.status != .idle { await Task.yield() }
+        #expect(await ends.next(isolation: #isolation)?.reason == .finished(.cancelled))
         let gate = QueueGate()
         session.appendEvents = { events, id in
             if events.contains(where: {
@@ -980,7 +1034,7 @@ private actor QueueGate {
         try await submission.value
         try await stopping.value
         try await later.value
-        while session.status != .idle { await Task.yield() }
+        #expect(await ends.next(isolation: #isolation)?.reason == .finished(.cancelled))
         #expect(await connection.prompts.count == 1)
         #expect(session.queuedPrompts.map(\.text) == ["queued", "draft", "later"])
         #expect(session.transcript.items.compactMap(\.message).suffix(2).allSatisfy { $0.notSent })
@@ -1035,19 +1089,128 @@ private actor QueueGate {
         await session.close()
     }
 
+    private func storedTurnEnds(in session: SessionController, store: PersistenceStore) async throws -> [SessionEvent] {
+        let events = try await store.events(in: session.session.id)
+        return try events.compactMap { stored -> SessionEvent? in
+            guard stored.event.kind == SessionEvent.kind else { return nil }
+            let event = try JSONDecoder().decode(SessionEvent.self, from: stored.event.payload)
+            switch event {
+            case .finished, .failed: return event
+            default: return nil
+            }
+        }
+    }
+
+    @Test func aStopWriteFailurePreventsAnotherAppend() async throws {
+        let (session, connection, store, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
+        try await session.submit([.init(text: "start")])
+        await connection.waitForPrompts(1)
+        let id = try #require(session.runningTurnID)
+        let diskError = CocoaError(.fileWriteOutOfSpace)
+        session.appendEvents = { events, sessionID in
+            let decoded = try events.map { try JSONDecoder().decode(SessionEvent.self, from: $0.payload) }
+            if decoded == [.stopRequested(id: id)] { throw diskError }
+            // The pause is committed before stopRequested. A terminal write would be a second attempt.
+            #expect(decoded == [.queuePaused(true)])
+            return try await store.append(events, to: sessionID)
+        }
+        let error = await #expect(throws: CocoaError.self) { try await session.stop() }
+        #expect(error?.code == .fileWriteOutOfSpace)
+        let end = try #require(await ends.next(isolation: #isolation))
+        let message = try #require(session.errorMessage)
+        #expect(end.turnID == id && end.reason == .failed(message))
+        #expect(try await storedTurnEnds(in: session, store: store).isEmpty)
+        await session.close()
+    }
+
+    @Test func aPendingPromptRejectionIsRecordedWhenCancellationFails() async throws {
+        let (session, connection, store, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
+        try await session.submit([.init(text: "start")])
+        await connection.waitForPrompts(1)
+        let id = try #require(session.runningTurnID)
+
+        let cancel = QueueGate()
+        await connection.suspendCancellation(on: cancel, failing: true)
+        let stop = Task { try await session.stop() }
+        await cancel.waitUntilEntered()
+        let gate = QueueGate()
+        let barrier = session.log.run { await gate.suspend() }
+        await gate.waitUntilEntered()
+        await connection.rejectTurn()
+        while session.log.tail == barrier { await Task.yield() }
+        await cancel.open()
+        await #expect(throws: QueueFailure.self) { try await stop.value }
+        await gate.open()
+
+        let end = try #require(await ends.next(isolation: #isolation))
+        let rejection = String(describing: RPCError.internalError("Rejected prompt"))
+        #expect(end.turnID == id && end.reason == .failed(rejection))
+        #expect(try await storedTurnEnds(in: session, store: store) == [.failed(id: id, message: rejection)])
+        let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.transcript.activeTurn == nil)
+        await session.close()
+    }
+
+    @Test func aSecondStopCannotBlockRecordingTheFirstCancellationFailure() async throws {
+        let (session, connection, store, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
+        try await session.submit([.init(text: "start")])
+        await connection.waitForPrompts(1)
+        let id = try #require(session.runningTurnID)
+        let cancel = QueueGate()
+        await connection.suspendCancellation(on: cancel, failing: true)
+        let first = Task { try await session.stop() }
+        await cancel.waitUntilEntered()
+
+        // Reserve a second pause before the cancellation fails, but run it only after the failure.
+        let gate = QueueGate()
+        let barrier = session.log.run { await gate.suspend() }
+        await gate.waitUntilEntered()
+        let second = Task { try await session.stop() }
+        while session.log.tail == barrier { await Task.yield() }
+        await cancel.open()
+        await #expect(throws: QueueFailure.self) { try await first.value }
+        #expect(session.status == .failed)
+        await gate.open()
+
+        let end = try #require(await ends.next(isolation: #isolation))
+        let message = String(describing: QueueFailure())
+        #expect(end.turnID == id && end.reason == .failed(message))
+        let terminal = try await storedTurnEnds(in: session, store: store)
+        #expect(terminal == [.failed(id: id, message: message)])
+        let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.transcript.activeTurn == nil)
+        await #expect(throws: QueueFailure.self) { try await second.value }
+        #expect(await connection.cancellationCount == 1)
+        await session.close()
+    }
+
     @Test func rejectedInjectionKeepsPreparedDraftAndQueueForRecovery() async throws {
         let (session, connection, store, directory) = try await live(strategy: .inject)
         defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
         try await session.submit([.init(text: "start")])
         await connection.waitForPrompts(1)
+        let id = try #require(session.runningTurnID)
         try await session.submit([.init(text: "queued")])
         await connection.rejectInjection()
         await #expect(throws: ACP.SteeringError.injectionUnsupported) {
             try await session.submit([.init(text: "draft")], intent: .allNow)
         }
+        let end = try #require(await ends.next(isolation: #isolation))
+        let message = String(describing: ACP.SteeringError.injectionUnsupported)
+        #expect(end.turnID == id && end.reason == .failed(message))
+        let terminal = try await storedTurnEnds(in: session, store: store)
+        #expect(terminal == [.failed(id: id, message: message)])
         #expect(session.status == .failed && session.queuePaused)
         #expect(session.queuedPrompts.map(\.text) == ["queued", "draft"])
         let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.transcript.activeTurn == nil)
         #expect(restored.queuedPrompts == session.queuedPrompts)
         #expect(restored.transcript.items.compactMap(\.message).count == 1)
         #expect(await connection.cancellationCount == 0)

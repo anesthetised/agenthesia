@@ -206,13 +206,31 @@ Wave 3 now also depends on the core: #60 on #356, #317 on #355–#357, #318 on #
 
 Progress:
 
+- #356 (turn router) implements [ADR-0051](adr/0051-turns-between-sessions.md)'s hooks for #317. The manager receives
+  each turn's result once and routes Stop to the owner. `LiveSession.didEnd` revokes the token and joins cleanup.
+  `AgentLaunch` shares launch and bounded initialization with Settings and the command check. The owner confirmed
+  on 2026-12-12 that each `initialize` and `session/new` gets 20 seconds, including retries. Interactive sign-in and
+  history replay have no deadline. #60 still has to fail a child on an authentication challenge.
+  Swift Testing covers success, refusal, rejection, Stop before and after sending, close, process exit, storage
+  failure, a delayed cancel, origin on drain and MCP token lifetime. A rejected steering send or a failed cancel
+  with a second Stop pending leaves one failure in SQLite before the manager hears about it. A concurrent prompt rejection
+  and cancellation failure preserve the rejected prompt’s reason and ID after Continue.
+  Closing during a terminal launch keeps the installed MockAgent
+  version leased until the child exits. MockAgent scenarios withhold replies to
+  `initialize`, `session/new` and a retry after sign-in. A Continue timeout keeps the transcript readable.
+  The window model retries the same command after an initialization timeout and sends the restored draft once.
+  Checked the Debug app in temporary homes with MockAgent, computer use and the app-check helpers. The light
+  `initialize` timeout and dark `session/new` timeout each named the method and 20 seconds and returned the draft.
+  Retry and Stop worked in both themes. In light appearance the first scripted Return did not start a second
+  process, so the check was repeated with Send and a launch log. VoiceOver and system prompts were not checked.
+  No change to saved state or window restoration.
 - #357 (ADR-0051) writes one `session.queueAppended` per addition and builds `queueChanged` snapshots
   inside the reserved log step. Tests hold the log to put another writer before an edit (also during close)
   or dequeue, and Stop between reservation and execution, with both steering strategies. They compare live
   state with SQLite replay. Swift Testing also covers a snapshot without origins, a prompt with its origin and
   attachment, duplicate UUIDs, snapshot replacement, unknown versions and malformed prompts. No running-app check
   or benchmark for this slice. Reply task IDs, submission and drain rules remain.
-- #355 (one log writer per session) is in review: `SessionLog` chains every append to a session's log; `SessionManager`
+- #355 (one log writer per session) landed in #426. `SessionLog` chains every append to a session's log; `SessionManager`
   keeps one per session id for the controller and its own appends (worktree outcomes, pull requests), and
   `SessionLibrary.record` is gone. A controller hands another writer's events to its transcript at once, reads events
   it missed from the store instead of failing with `outOfOrder`, loads history as a step of the log and builds the

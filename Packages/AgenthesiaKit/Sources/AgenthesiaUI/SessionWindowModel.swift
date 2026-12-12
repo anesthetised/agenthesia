@@ -793,7 +793,7 @@ import os
     }
     func stop() async {
         guard canStop, let owner else { return }
-        await owner.stop()
+        await sessions.stop(owner)
     }
     func resumeQueue() async {
         guard canResumeQueue, let session = owner?.controller else { return }

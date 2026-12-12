@@ -35,10 +35,8 @@ public final class AgentSignIn: Identifiable {
 
     init(
         name: String,
-        timeout: Duration = .seconds(20),
-        launch: @escaping @Sendable (AgentCommand) async throws -> AgentProcess = { command in
-            try await Task.detached { try AgentProcess(launching: command) }.value
-        },
+        timeout: Duration = AgentLaunch.timeout,
+        launch: @escaping @Sendable (AgentCommand) async throws -> AgentProcess = AgentLaunch.launch,
         prepare: @escaping @Sendable (URL) async throws -> (AgentCommand, AgentInstaller.Lease?)
     ) {
         self.name = name
@@ -143,32 +141,16 @@ public final class AgentSignIn: Identifiable {
 
     private func connect() async throws {
         guard let command else { throw ConnectionError.closed }
-        let process = try await launch(command)
-        self.process = process
-        try Task.checkCancellation()
-        let connection = await ACP.V1.AgentConnectionAdapter(
-            transport: process.transport,
-            delegate: NoSession(),
-            options: .init(terminalAuth: true, elicitation: false)
+        let agent = try await AgentLaunch(
+            command,
+            options: .init(terminalAuth: true, elicitation: false),
+            launch: launch
         )
-        self.connection = connection
+        let process = agent.process
+        self.process = process
+        connection = agent.connection
         try Task.checkCancellation()
-        let timeout = timeout
-        let profile = try await withThrowingTaskGroup(of: ACP.AgentProfile.self) { group in
-            group.addTask { try await connection.initialize(client: .init(name: "Agenthesia", version: "0.1")) }
-            group.addTask {
-                try await Task.sleep(for: timeout)
-                throw AgentProbe.Failure.timedOut(seconds: Int(timeout.components.seconds))
-            }
-            defer { group.cancelAll() }
-            do {
-                guard let profile = try await group.next() else { throw CancellationError() }
-                return profile
-            } catch {
-                await connection.close()
-                throw error
-            }
-        }
+        let profile = try await AgentLaunch.initialize(agent.connection, timeout: timeout)
         try Task.checkCancellation()
         methods = profile.authMethods
         Task { [weak self] in
@@ -238,14 +220,5 @@ public final class AgentSignIn: Identifiable {
     private struct Failure: LocalizedError {
         let message: String
         var errorDescription: String? { message }
-    }
-
-    private struct NoSession: ACP.AgentConnectionDelegate {
-        func sessionUpdate(_ update: ACP.SessionUpdate, in sessionId: ACP.SessionID) async {}
-        func requestPermission(
-            for toolCall: ACP.ToolCallUpdate,
-            options: [ACP.PermissionOption],
-            in sessionId: ACP.SessionID
-        ) async -> ACP.PermissionOutcome { .cancelled }
     }
 }

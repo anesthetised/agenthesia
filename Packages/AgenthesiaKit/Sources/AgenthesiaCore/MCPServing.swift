@@ -72,7 +72,7 @@ extension SessionManager {
     /// The turn gate reads the session's controller, so it holds while the owner is live (ADR-0049).
     public func serveMCP(session: UUID, over transport: any MessageTransport) async {
         let caller = MCPCaller(session: session) { [weak self] in
-            await MainActor.run { self?.owner(of: session)?.controller?.status == .running }
+            await MainActor.run { self?.owner(of: session)?.controller?.runningTurnID != nil }
         }
         await MCPCaller.serve(transport, tools: mcpTools.map { $0(caller) })
     }

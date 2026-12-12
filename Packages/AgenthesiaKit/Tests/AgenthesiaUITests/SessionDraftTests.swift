@@ -919,6 +919,50 @@ import Testing
         await fixture.remove()
     }
 
+    @Test func retryAfterInitializeTimeoutSendsTheReturnedDraftOnce() async throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let choice = try fixture.mock()
+        let mock = try #require(model.record(for: choice))
+        // The same custom command runs a silent MockAgent once, then the ordinary echo agent on retry.
+        let scenario = fixture.directory.appending(path: "silent.json")
+        try #"""
+        {"steps":[{"step":"expectRequest","method":"initialize","deferAs":"pending"},
+                  {"step":"delay","milliseconds":30000}]}
+        """#.write(to: scenario, atomically: true, encoding: .utf8)
+        let command = #"if [ -f "$1" ]; then exec "$2" --scenario "$1"; fi; exec "$2""#
+        let agent = AgentCatalog.Choice.custom(
+            .init(executable: "/bin/sh", arguments: ["-c", command, "mock", scenario.path, mock.executable])
+        )
+        model.draftAgent = agent
+        model.draftWithoutProject = true
+        let draft = PromptDraft(text: "hello")
+        model.draft = draft
+        model.startDraft()
+        let failed = try #require(model.owner)
+        failed.startupTimeout = .seconds(2)
+        await failed.startup?.value
+        await model.returnToDraft()
+        #expect(model.draftError == "The command did not answer ACP initialize within 2 seconds.")
+        #expect(model.draft == draft && model.draftAgent == agent && model.draftWithoutProject)
+        #expect(model.canStartDraft && fixture.sessions.owners.isEmpty)
+
+        try FileManager.default.removeItem(at: scenario)
+        let (stream, continuation) = AsyncStream<TurnEnd>.makeStream()
+        fixture.sessions.onTurnEnded = { continuation.yield($0) }
+        model.startDraft()
+        let retry = try #require(model.owner)
+        #expect(retry !== failed && model.draftError == nil)
+        await retry.startup?.value
+        try #require(retry.state == .connected)
+        var ends = stream.makeAsyncIterator()
+        let end = try #require(await ends.next(isolation: #isolation))
+        #expect(end.lastAgentMessage == "Echo: hello" && end.reason == .finished(.endTurn))
+        #expect(retry.controller?.transcript.items.compactMap(\.message).map(\.text) == ["hello", "Echo: hello"])
+        #expect(try await fixture.sessions.library.history().count == 1)
+        await fixture.remove()
+    }
+
     @Test func aFailedStartBringsBackThePicksAndDropsOnesTheAgentNoLongerOffers() async throws {
         let (catalog, cleanUp) = try isolatedCatalog()
         defer { cleanUp() }

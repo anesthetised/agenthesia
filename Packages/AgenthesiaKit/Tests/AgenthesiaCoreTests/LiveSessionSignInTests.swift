@@ -198,6 +198,42 @@ import Testing
         #expect(!owner.isLive)
     }
 
+    @Test func closingJoinsAnInFlightTerminalLaunch() async throws {
+        let fixture = try InstalledMockFixture()
+        defer { fixture.remove() }
+        let arguments = ["--auth", "--auth-file", fixture.root.appending(path: "signed-in").path]
+        let installation = try await fixture.installer.install(fixture.agent(version: "1.0.0", arguments: arguments))
+        let owner = LiveSession(library: fixture.library)
+        await owner.start(directory: fixture.project, agent: AgentInstallRecord(installation: installation))
+        try #require(owner.signIn != nil)
+        let launch = owner.launchTerminal
+        var child: TerminalProcess?
+        var pending: CheckedContinuation<Void, Never>?
+        owner.launchTerminal = { command in
+            let process = try await launch(command)
+            child = process
+            await withCheckedContinuation { pending = $0 }
+            return process
+        }
+        let signingIn = Task { await owner.signIn(with: "mock-terminal") }
+        let gate = try await waitFor { pending }
+        let process = try #require(child)
+        #expect(await process.isRunning)
+        let closing = Task {
+            await owner.close()
+            #expect(await !process.isRunning)
+            #expect(owner.signInTerminal == nil)
+        }
+        _ = try await waitFor { owner.controller?.status == .closed ? true : nil }
+        await #expect(throws: AgentInstallation.Failure.installationInUse) {
+            try await fixture.installer.remove(installation)
+        }
+        gate.resume()
+        await closing.value
+        try await fixture.installer.remove(installation)
+        await signingIn.value
+    }
+
     @Test func continuingASavedSessionWaitsForSignIn() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

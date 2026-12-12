@@ -109,14 +109,14 @@ struct InstalledMockFixture {
         library = SessionLibrary(databaseURL: root.appending(path: "data/history.sqlite"), installer: installer)
     }
 
-    func agent(version: String) throws -> AgentRegistry.Agent {
+    func agent(version: String, arguments: [String] = []) throws -> AgentRegistry.Agent {
         let metadata: [String: Any] = [
             "id": "mock", "name": "Mock", "version": version, "description": "Echo agent",
             "license": "GPL-3.0",
             "distribution": [
                 "binary": [
                     AgentRegistry.Platform.current.rawValue: [
-                        "archive": "https://example.com/mock.tar", "cmd": "bin/mock-agent",
+                        "archive": "https://example.com/mock.tar", "cmd": "bin/mock-agent", "args": arguments,
                     ]
                 ]
             ],

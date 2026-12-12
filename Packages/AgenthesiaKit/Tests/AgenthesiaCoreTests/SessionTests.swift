@@ -186,6 +186,7 @@ private func rawUpdate(_ update: ACP.SessionUpdate, session: String = "s") throw
         for event in try await fixture.store.append(events, to: session.id) { try state.apply(event) }
         let messages = state.items.compactMap(\.message)
         #expect(messages.map(\.role) == [.user, .thought, .assistant, .thought])
+        #expect(state.lastAgentMessage(in: turn) == "Answer")
         #expect(messages[1].thoughtStart == start + 1)
         #expect(messages.map(\.thoughtDuration) == [0, 12, 0, 6])
         #expect(messages[0].thoughtStart == nil && messages[2].thoughtEnd == nil)
@@ -1504,6 +1505,24 @@ extension SessionControllerTests {
         }
         #expect(controller.status == .failed)
         #expect(try await fixture.store.events(in: first.session.id) == before)
+        await controller.close()
+    }
+
+    @Test func continueBoundsInitializationAndLeavesHistoryReadable() async throws {
+        let fixture = try Fixture()
+        let first = try await fixture.live()
+        try await first.send([.init(text: "saved")])
+        await first.close()
+        let controller = try await SessionController.history(id: first.session.id, store: fixture.store)
+        let (server, client) = InMemoryTransport.pair()
+        controller.startupTimeout = .milliseconds(100)
+        let connection = await ACP.V1.AgentConnectionAdapter(transport: client, delegate: controller)
+        let timeout = await #expect(throws: AgentLaunch.Timeout.self) {
+            try await controller.reopen(connection: connection, client: .init(name: "test", version: "1"))
+        }
+        #expect(timeout?.method == "initialize")
+        #expect(controller.transcript == first.transcript)
+        await server.close()
         await controller.close()
     }
 

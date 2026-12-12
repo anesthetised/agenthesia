@@ -1,4 +1,5 @@
 import ACP
+import ACPTesting
 import Foundation
 import Persistence
 import TestSupport
@@ -50,6 +51,8 @@ import Testing
         let file = fixture.project.appending(path: "notes.txt")
         try "notes".write(to: file, atomically: true, encoding: .utf8)
         let owner = fixture.owner()
+        let (stream, continuation) = AsyncStream<TurnEnd>.makeStream()
+        owner.turnEnded = { continuation.yield($0) }
         await owner.start(
             directory: fixture.project,
             agent: try fixture.mock(),
@@ -58,7 +61,8 @@ import Testing
         let controller = try #require(owner.controller)
         #expect(owner.initialPrompt == nil)
         #expect(owner.errorMessage == nil)
-        try await waitUntil { controller.status == .idle && controller.transcript.items.count > 1 }
+        var ends = stream.makeAsyncIterator()
+        #expect(await ends.next(isolation: #isolation)?.reason == .finished(.endTurn))
         let content = try #require(userContent(controller))
         #expect(content.count == 2)
         guard case .text(let text) = content.first, case .resourceLink(let link) = content.last else {
@@ -91,6 +95,8 @@ import Testing
         defer { fixture.remove() }
         let signInFile = fixture.directory.appending(path: "signed-in")
         let owner = fixture.owner()
+        let (stream, continuation) = AsyncStream<TurnEnd>.makeStream()
+        owner.turnEnded = { continuation.yield($0) }
         await owner.start(
             directory: fixture.project,
             agent: try fixture.mock(["--auth", "--auth-file", signInFile.path(percentEncoded: false)]),
@@ -103,7 +109,8 @@ import Testing
         await owner.signIn(with: "mock-login")
         #expect(owner.signIn == nil)
         #expect(owner.initialPrompt == nil)
-        try await waitUntil { controller.status == .idle && controller.transcript.items.count > 1 }
+        var ends = stream.makeAsyncIterator()
+        #expect(await ends.next(isolation: #isolation)?.reason == .finished(.endTurn))
         #expect(userContent(controller) == [.init(text: "hello")])
         await owner.close()
     }
@@ -169,6 +176,48 @@ import Testing
                 }
             }
         }
+    }
+
+    @Test(arguments: ["initialize", "session/new", "retry"])
+    func startupTimeoutNamesTheRequestAndKeepsTheDraft(stage: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let owner = fixture.owner()
+        #expect(owner.startupTimeout == .seconds(20))
+        owner.startupTimeout = .seconds(2)
+        let draft = PromptDraft(text: "hello", attachments: [fixture.project])
+        let method = stage == "retry" ? "session/new" : stage
+        var steps: [Scenario.Step] = []
+        if stage != "initialize" {
+            steps.append(
+                .expectRequest(
+                    method: "initialize",
+                    response: .result(["protocolVersion": 1, "authMethods": [["id": "login", "name": "Sign in"]]])
+                )
+            )
+        }
+        if stage == "retry" {
+            steps.append(.expectRequest(method: "session/new", response: .error(.init(code: -32000, message: "Login"))))
+            steps.append(.expectRequest(method: "authenticate", response: .result([:])))
+        }
+        steps.append(.expectRequest(method: method, response: nil, deferAs: "pending"))
+        steps.append(.delay(milliseconds: 30_000))
+        let script = fixture.directory.appending(path: "silent.json")
+        try JSONEncoder().encode(Scenario(steps)).write(to: script)
+        await owner.start(
+            directory: fixture.project,
+            agent: try fixture.mock(["--scenario", script.path]),
+            initialPrompt: draft
+        )
+        if stage == "retry" {
+            #expect(owner.state == .signingIn)
+            await owner.signIn(with: "login")
+        }
+        #expect(owner.state == .ended(.failed))
+        #expect(owner.errorMessage == "The command did not answer ACP \(method) within 2 seconds.")
+        #expect(owner.initialPrompt == draft)
+        #expect(try await fixture.library.history().isEmpty)
+        await owner.close()
     }
 
     @Test func aFailedStartKeepsTheDraft() async throws {

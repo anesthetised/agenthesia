@@ -115,14 +115,16 @@ reading the registry. The tab's model is `AgentCatalog`.
   its output with `Sign-in exited with status <n>.` and `Close`, which returns to the failure.
 - Success shows `Sign-in completed` and `The agent may ask you to sign in again when you start a session.` Nothing
   records an account as signed in. *Why:* ACP offers no account status, and a new agent process may ask again.
-- A failure (timeout after 20 seconds, the agent exiting, an error) shows the message and `Retry`, which starts the
-  agent again and lists its methods afresh.
+- Fetching the methods gives the agent 20 seconds to answer `initialize`. Interactive sign-in has no deadline.
+  A failure (timeout, the agent exiting, an error) shows the message and `Retry`, which starts the agent again and
+  lists its methods afresh.
 - The bottom button is `Cancel` (Escape), and `Done` after success or failure. Cancel, Done, closing the
   Settings window and quitting the app all stop the sign-in; the sheet shows `Stopping…` until its processes are gone.
   The sheet cannot be dismissed any other way.
 
 ## Changes
 
+- 2026-12-12, #356. Clarified which part of sign-in has the same time limit as Check.
 - 2026-11-09, #301: one installed version gets a bordered `Remove…` button instead of a one-item menu.
 - 2026-11-08, #278: the draft's `Add Agent…` replaces the `No agent is installed.` hint as a way here.
 - 2026-11-08, #272: `Sign In…` moves into the row's `…` menu; the button and `Sign-in needed` show only while the

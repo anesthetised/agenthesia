@@ -10,9 +10,31 @@ import Workspace
 /// worktrees remain on disk, except one made for a new session that never got a history record.
 @MainActor @Observable
 public final class LiveSession {
+    /// The owner ends once through `didEnd` (#356).
+    public enum State: Equatable, Sendable {
+        case idle
+        /// Launching the agent and starting or reopening the session.
+        case starting
+        /// The agent waits for the user to sign in (ADR-0033); `signIn` has its methods.
+        case signingIn
+        /// The session is open; its controller's status says whether a turn runs.
+        case connected
+        case ended(EndReason)
+    }
+
+    public enum EndReason: Equatable, Sendable {
+        /// End Session, Continue in another owner, a merge, a discard, a Settle or quitting.
+        case closed
+        /// The start failed, or the session did; `errorMessage` says why.
+        case failed
+        /// The agent's process exited on its own.
+        case agentExited
+    }
+
+    public private(set) var state = State.idle
     public private(set) var controller: SessionController?
+    /// The launch is running; it outlasts `starting` while the first message is submitted, or once the owner ended.
     public private(set) var isStarting = false
-    public private(set) var isClosed = false
     public private(set) var errorMessage: String?
     public private(set) var diagnostic: String?
     public private(set) var stderrLog = ""
@@ -60,6 +82,8 @@ public final class LiveSession {
     /// The log of a session, which `SessionManager` shares with its own appends (#355); without one the controller
     /// is its session's only writer.
     @ObservationIgnored var sessionLog: (UUID) async throws -> SessionLog? = { _ in nil }
+    /// Receives the end of every turn of this session, right after it is recorded (#356); set by `SessionManager`.
+    @ObservationIgnored var turnEnded: (TurnEnd) -> Void = { _ in }
     /// Turns finished when the user last saw a result on screen (ADR-0026's amendment). In memory only.
     private var seenTurns = 0
     /// The windows that show this session's end to the user (`setWatched`). In memory only.
@@ -72,9 +96,10 @@ public final class LiveSession {
     @ObservationIgnored private var agentCommand: AgentCommand?
     /// Keeps an installed version in place until the agent's processes have exited (ADR-0036).
     @ObservationIgnored private var lease: AgentInstaller.Lease?
+    @ObservationIgnored private var signInTask: Task<Void, any Error>?
     @ObservationIgnored private var signInCancelled = false
     @ObservationIgnored private(set) var startup: Task<Void, Never>?
-    @ObservationIgnored private var closing: Task<Void, Never>?
+    @ObservationIgnored private var ending: Task<Void, Never>?
     @ObservationIgnored private var exitTask: Task<Void, Never>?
     @ObservationIgnored private var logTask: Task<Void, Never>?
     /// Where attached files from the user's checkout are found in the session worktree (ADR-0018).
@@ -89,6 +114,10 @@ public final class LiveSession {
     @ObservationIgnored var catalog: AgentCatalog?
     /// How the session's agent reaches the agenthesia server (ADR-0049); set by `SessionManager`.
     @ObservationIgnored var mcp: MCPEndpoint?
+    @ObservationIgnored var launchTerminal: @MainActor (AgentCommand) async throws -> TerminalProcess = { command in
+        try await Task.detached { try TerminalProcess(launching: command) }.value
+    }
+    @ObservationIgnored var startupTimeout = AgentLaunch.timeout
     // Test seam for a suspended environment lookup; production shares the login-shell resolver.
     @ObservationIgnored var environment = LiveSession.shellEnvironment
 
@@ -161,9 +190,18 @@ public final class LiveSession {
 
     /// Whether the agent is starting or connected; false once closed or failed.
     public var isLive: Bool {
-        !isClosed
-            && (isStarting || signIn != nil
-                || controller.map { [.idle, .running, .stopping].contains($0.status) } == true)
+        switch state {
+        case .idle, .ended: false
+        case .starting, .signingIn: true
+        case .connected: controller.map { [.idle, .running, .stopping].contains($0.status) } == true
+        }
+    }
+
+    /// The owner was explicitly closed, possibly after an earlier failure.
+    public private(set) var isClosed = false
+
+    private var hasEnded: Bool {
+        if case .ended = state { true } else { false }
     }
 
     /// A nil `directory` starts without a project, in a new folder under `scratchRoot` (ADR-0048);
@@ -215,9 +253,10 @@ public final class LiveSession {
 
     /// Starts launching without waiting, after the earlier owners of the same session have closed.
     func begin(_ launch: Launch, after previous: [LiveSession] = [], initialPrompt: PromptDraft? = nil) {
-        guard startup == nil, controller == nil, !isClosed else { return }
+        guard startup == nil, controller == nil, !hasEnded else { return }
         if case .saved(let session) = launch { resuming = session }
         self.initialPrompt = initialPrompt
+        state = .starting
         isStarting = true
         startup = Task {
             for owner in previous { await owner.close() }
@@ -229,7 +268,7 @@ public final class LiveSession {
         defer { isStarting = false }
         do {
             let store = try await library.store()
-            guard !isClosed else { return }
+            guard !hasEnded else { return }
             let agent: AgentInstallRecord
             switch launch {
             case .new(_, _, let new, _, _, _, _): agent = new
@@ -254,12 +293,12 @@ public final class LiveSession {
                     arguments: agent.arguments,
                     environment: resolution.values
                 )
-                guard !isClosed else { return }
+                guard !hasEnded else { return }
                 guard Self.isExecutable(agent.executable, path: resolution.values["PATH"]) else {
                     throw LaunchError(message: "Cannot find an executable named “\(agent.executable)”.")
                 }
             }
-            guard !isClosed else { return }
+            guard !hasEnded else { return }
             let controller: SessionController
             switch launch {
             case .new(
@@ -295,10 +334,11 @@ public final class LiveSession {
                 }
                 workingDirectory = URL(filePath: session.workingDirectory)
             }
-            guard !isClosed else { return }
+            guard !hasEnded else { return }
             checkout = await SessionWorkspace.linkedCheckout(of: URL(filePath: controller.session.workingDirectory))
-            guard !isClosed else { return }
+            guard !hasEnded else { return }
             self.controller = controller
+            controller.onTurnEnded = turnEnded
             // A token for the session's agent, revoked when the agent stops for good; Continue is a new owner and
             // gets a new one.
             if let mcp { controller.mcpServers = [mcp.server(for: controller.session.id)] }
@@ -307,10 +347,10 @@ public final class LiveSession {
                 self.catalog?.rememberHints(options, for: agent)
             }
             controller.fileSystem = try await SessionFileSystem(controller: controller)
-            guard !isClosed else { await controller.close(); return }
+            guard !hasEnded else { await controller.close(); return }
             try await connect()
         } catch {
-            await fail(error)
+            if !hasEnded { await fail(error) }
         }
     }
 
@@ -333,7 +373,7 @@ public final class LiveSession {
             installation,
             directory: FileManager.default.homeDirectoryForCurrentUser
         )
-        guard !isClosed else { lease.release(); return }
+        guard !hasEnded else { lease.release(); return }
         self.lease = lease
         diagnostic = lease.shellDiagnostic
         agentCommand = lease.command
@@ -344,9 +384,17 @@ public final class LiveSession {
     private func connect(afterSignIn: Bool = false) async throws {
         guard let controller, var command = agentCommand else { return }
         command.currentDirectory = URL(filePath: controller.session.workingDirectory)
-        let process = try await Task.detached { try AgentProcess(launching: command) }.value
+        let agent = try await AgentLaunch(
+            command,
+            delegate: controller,
+            fileSystem: controller.fileSystem,
+            options: .init(terminalAuth: true, elicitation: true)
+        )
+        let process = agent.process
+        let connection = agent.connection
         self.process = process
-        guard !isClosed else { await cleanup(); return }
+        self.connection = connection
+        guard !hasEnded else { await connection.close(); return }
         logTask?.cancel()
         logTask = Task { [weak self] in
             for await _ in process.stderr {
@@ -354,15 +402,8 @@ public final class LiveSession {
                 self?.stderrLog = log
             }
         }
-        let connection = await ACP.V1.AgentConnectionAdapter(
-            transport: process.transport,
-            delegate: controller,
-            fileSystem: controller.fileSystem,
-            options: .init(terminalAuth: true, elicitation: true)
-        )
-        self.connection = connection
-        guard !isClosed else { await connection.close(); await cleanup(); return }
-        let client = ACP.Implementation(name: "Agenthesia", version: "0.1")
+        controller.startupTimeout = startupTimeout
+        let client = AgentLaunch.client
         do {
             if controller.session.agentSessionID != nil {
                 try await controller.reopen(connection: connection, client: client)
@@ -377,8 +418,9 @@ public final class LiveSession {
     }
 
     private func requireSignIn(again: Bool) {
-        guard !isClosed else { return }
+        guard !hasEnded else { return }
         if let agent { catalog?.setSignInNeeded(true, for: agent) }
+        state = .signingIn
         signIn = SignIn(
             methods: controller?.profile?.authMethods ?? [],
             pending: signIn?.pending,
@@ -389,22 +431,24 @@ public final class LiveSession {
     /// The session is idle for the first time: the initial prompt goes in like a typed one. A failed submission
     /// fails the startup, which returns the draft.
     private func connected(_ process: AgentProcess) async throws {
-        guard !isClosed else { return }
+        guard !hasEnded else { return }
         // A live session is never settled (ADR-0050). Written once the agent is connected, so that a Continue cancelled
         // or failed before stays settled; always, since the record handed in may predate a Settle.
         if let resuming { try await library.store().setSettled(nil, of: resuming.id) }
+        guard !hasEnded else { return }
+        state = .connected
         signIn = nil
         if let agent { catalog?.setSignInNeeded(false, for: agent) }
         observeFailure()
         exitTask = Task { [weak self] in
             let status = await process.waitForExit()
             await process.waitForStderr()
-            guard let self, !self.isClosed else { return }
+            guard let self, !self.hasEnded else { return }
             self.stderrLog = await process.stderrLog
-            self.errorMessage =
-                self.controller?.errorMessage ?? "The agent \(status). Continue to reconnect."
-            await self.controller?.close()
-            await self.cleanup()
+            await self.didEnd(
+                .agentExited,
+                message: self.controller?.errorMessage ?? "The agent \(status). Continue to reconnect."
+            )
         }
         guard let initialPrompt, let controller, let initialImageFolder else { return }
         let attachments = try initialPrompt.attachmentsForSubmission(in: initialImageFolder)
@@ -429,17 +473,35 @@ public final class LiveSession {
     }
 
     private func fail(_ error: any Error) async {
-        if !isClosed {
-            errorMessage =
-                error as? SessionController.SessionError == .cannotReopen
+        await didEnd(
+            .failed,
+            message: error as? SessionController.SessionError == .cannotReopen
                 ? "\(agent?.name ?? "The agent") cannot continue saved sessions."
                 : controller?.errorMessage ?? error.localizedDescription
-        }
+        )
+    }
+
+    /// The first end wins. Revoke before suspending so an old owner can never revoke a new Continue's token.
+    private func didEnd(_ reason: EndReason, message: String? = nil) async {
+        if let ending { await ending.value; return }
+        state = .ended(reason)
+        if let message { errorMessage = message }
         signIn = nil
-        signInTerminal = nil
-        await controller?.close()
-        await cleanup()
-        await removeUnstartedWorktree()
+        if let mcp, let controller { mcp.tokens.revoke(controller.session.id) }
+        let task = Task {
+            await signInTerminal?.terminate()
+            signInTerminal = nil
+            if reason == .agentExited { await controller?.agentExited() }
+            await controller?.close()
+            // A sign-in process can still be launching. Join it before releasing its installation.
+            _ = await signInTask?.result
+            // Only close can join startup here. Startup itself may be reporting a failure.
+            if reason == .closed { await startup?.value }
+            await cleanup()
+            await removeUnstartedWorktree()
+        }
+        ending = task
+        await task.value
     }
 
     /// Removes the worktree and branch, or the empty folder of a session without a project, this owner created when
@@ -468,23 +530,28 @@ public final class LiveSession {
     /// method authenticates the open connection; a terminal method runs in `signInTerminal`, and the agent is
     /// launched again after it exits with status 0.
     public func signIn(with id: ACP.AuthMethodID) async {
-        guard var state = signIn, state.pending == nil, !isClosed,
-            let method = state.methods.first(where: { $0.id == id })
+        guard var request = signIn, request.pending == nil, !hasEnded,
+            let method = request.methods.first(where: { $0.id == id })
         else { return }
-        state.pending = id
-        state.message = nil
-        signIn = state
+        request.pending = id
+        request.message = nil
+        signIn = request
         signInCancelled = false
         signInTerminal = nil
-        do {
+        let task = Task {
+            guard !hasEnded, !signInCancelled else { return }
             switch method {
             case .agent: try await authenticate(id)
             case .terminal(let terminal): try await signIn(on: terminal)
             case .unknown: signIn?.message = "Agenthesia does not support this sign-in method."
             }
-        } catch {
-            if !isClosed { await fail(error) }
         }
+        signInTask = task
+        // Report failure outside the task that didEnd joins.
+        do { try await task.value } catch {
+            if !hasEnded { await fail(error) }
+        }
+        signInTask = nil
         signIn?.pending = nil
     }
 
@@ -493,7 +560,7 @@ public final class LiveSession {
             // An earlier attempt shut the agent down.
             try await connect()
         }
-        guard signIn != nil, let connection, let controller, let process, !isClosed else { return }
+        guard signIn != nil, let connection, let controller, let process, !hasEnded else { return }
         do {
             try await connection.authenticate(methodId: id)
         } catch let error as RPCError {
@@ -501,10 +568,10 @@ public final class LiveSession {
             return
         } catch {
             await shutDownAgent()
-            if !signInCancelled, !isClosed { signIn?.message = "\(agent?.name ?? "The agent") exited during sign-in." }
+            if !signInCancelled, !hasEnded { signIn?.message = "\(agent?.name ?? "The agent") exited during sign-in." }
             return
         }
-        guard !isClosed else { return }
+        guard !hasEnded else { return }
         do {
             try await controller.retry()
         } catch SessionController.SessionError.authenticationRequired {
@@ -517,23 +584,23 @@ public final class LiveSession {
     private func signIn(on method: ACP.TerminalAuthMethod) async throws {
         guard var command = agentCommand, let controller else { return }
         await shutDownAgent()
-        guard !isClosed else { return }
+        guard !hasEnded, !signInCancelled else { return }
         command.arguments += method.args ?? []
         command.environment = (command.environment ?? [:]).merging(method.env ?? [:]) { $1 }
         command.environment?["TERM"] = "xterm-256color"
         command.currentDirectory = URL(filePath: controller.session.workingDirectory)
         let process: TerminalProcess
         do {
-            process = try await Task.detached { try TerminalProcess(launching: command) }.value
+            process = try await launchTerminal(command)
         } catch {
             signIn?.message = "Cannot run the sign-in command: \(error.localizedDescription)"
             return
         }
         let terminal = SignInTerminal(title: method.name, process: process)
         signInTerminal = terminal
-        if isClosed || signInCancelled { await terminal.terminate() }
+        if hasEnded || signInCancelled { await terminal.terminate() }
         let status = await terminal.waitForExit()
-        guard !isClosed, !signInCancelled else {
+        guard !hasEnded, !signInCancelled else {
             if signInTerminal === terminal { signInTerminal = nil }
             return
         }
@@ -618,14 +685,14 @@ public final class LiveSession {
         {
             created = (id, worktree, baseRevision)
         }
-        guard !isClosed else { throw CancellationError() }
+        guard !hasEnded else { throw CancellationError() }
         let project = try await library.project(
             directory: workspace.projectDirectory,
             name: directory == nil ? ProjectRecord.scratchName : nil
         )
         let install = try await library.install(agent)
         let log = try await sessionLog(id)
-        guard !isClosed else { throw CancellationError() }
+        guard !hasEnded else { throw CancellationError() }
         return SessionController(
             session: SessionRecord(
                 id: id,
@@ -646,12 +713,9 @@ public final class LiveSession {
 
     /// Sends the text followed by a `resource_link` per attached file.
     public func send(_ text: String, attachments: [URL] = []) async {
-        guard let controller, !isClosed else { return }
+        guard let controller, !hasEnded else { return }
         let content = Self.content(text, attachments: attachments, checkout: checkout)
-        do { try await controller.send(content) } catch {
-            if !isClosed { errorMessage = controller.errorMessage ?? error.localizedDescription }
-            if controller.status == .failed { await cleanup() }
-        }
+        do { try await controller.send(content) } catch { await refused(error) }
     }
 
     /// Accepts a draft into the durable queue or starts a turn, reporting whether it was accepted.
@@ -660,19 +724,28 @@ public final class LiveSession {
         attachments: [URL] = [],
         intent: SessionController.SubmissionIntent = .whenReady
     ) async -> Bool {
-        guard let controller, !isClosed else { return false }
+        guard let controller, !hasEnded else { return false }
         let content = Self.content(text, attachments: attachments, checkout: checkout)
         do {
             try await controller.submit(content, intent: intent)
-            errorMessage = nil
+            if !hasEnded { errorMessage = nil }
             return true
         } catch SessionController.SessionError.configRefused {
             // The controller's `configError` says why; the draft stays.
             return false
         } catch {
-            if !isClosed { errorMessage = controller.errorMessage ?? error.localizedDescription }
-            if controller.status == .failed { await cleanup() }
+            await refused(error)
             return false
+        }
+    }
+
+    /// Shows why a message or Stop was refused; a failed controller ends the session.
+    private func refused(_ error: any Error) async {
+        let message = controller?.errorMessage ?? error.localizedDescription
+        if controller?.status == .failed {
+            await didEnd(.failed, message: message)
+        } else if !hasEnded {
+            errorMessage = message
         }
     }
 
@@ -686,30 +759,16 @@ public final class LiveSession {
             ? links : [.init(text: text)] + links
     }
 
-    public func stop() async {
-        do { try await controller?.stop() } catch {
-            errorMessage = controller?.errorMessage ?? error.localizedDescription
-            await cleanup()
-        }
+    /// Stops the running turn and pauses the queue; the UI stops through `SessionManager.stop`.
+    func stop() async {
+        do { try await controller?.stop() } catch { await refused(error) }
     }
 
     public func close() async {
-        if let closing { await closing.value; return }
         isClosed = true
-        signIn = nil
-        let task = Task {
-            await signInTerminal?.terminate()
-            await controller?.close()
-            await cleanup()
-            await startup?.value
-            // Startup may have been awaiting Process.run when close began.
-            await controller?.close()
-            await cleanup()
-            await exitTask?.value
-            await removeUnstartedWorktree()
-        }
-        closing = task
-        await task.value
+        await didEnd(.closed)
+        await startup?.value
+        await exitTask?.value
     }
 
     struct LaunchError: LocalizedError {
@@ -738,19 +797,17 @@ public final class LiveSession {
         guard releasingLease else { return }
         lease?.release()
         lease = nil
-        if let mcp, let id = sessionID { mcp.tokens.revoke(id) }
     }
 
     private func observeFailure() {
-        guard !isClosed, let controller else { return }
+        guard !hasEnded, let controller else { return }
         withObservationTracking {
             _ = controller.status
         } onChange: { [weak self] in
             Task { @MainActor in
-                guard let self, !self.isClosed else { return }
+                guard let self, !self.hasEnded else { return }
                 if self.controller?.status == .failed {
-                    self.errorMessage = self.controller?.errorMessage
-                    await self.cleanup()
+                    await self.didEnd(.failed, message: self.controller?.errorMessage)
                 } else {
                     self.observeFailure()
                 }

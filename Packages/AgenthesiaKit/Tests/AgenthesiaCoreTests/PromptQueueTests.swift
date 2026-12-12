@@ -974,6 +974,36 @@ private actor QueueGate {
         await session.close()
     }
 
+    @Test func aPendingPromptRejectionIsRecordedWhenCancellationFails() async throws {
+        let (session, connection, store, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
+        try await session.submit([.init(text: "start")])
+        await connection.waitForPrompts(1)
+        let id = try #require(session.runningTurnID)
+
+        let cancel = QueueGate()
+        await connection.suspendCancellation(on: cancel, failing: true)
+        let stop = Task { try await session.stop() }
+        await cancel.waitUntilEntered()
+        let gate = QueueGate()
+        let barrier = session.log.run { await gate.suspend() }
+        await gate.waitUntilEntered()
+        await connection.rejectTurn()
+        while session.log.tail == barrier { await Task.yield() }
+        await cancel.open()
+        await #expect(throws: QueueFailure.self) { try await stop.value }
+        await gate.open()
+
+        let end = try #require(await ends.next(isolation: #isolation))
+        let rejection = String(describing: RPCError.internalError("Rejected prompt"))
+        #expect(end.turnID == id && end.reason == .failed(rejection))
+        #expect(try await storedTurnEnds(in: session, store: store) == [.failed(id: id, message: rejection)])
+        let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.transcript.activeTurn == nil)
+        await session.close()
+    }
+
     @Test func aSecondStopCannotBlockRecordingTheFirstCancellationFailure() async throws {
         let (session, connection, store, directory) = try await live()
         defer { try? FileManager.default.removeItem(at: directory) }

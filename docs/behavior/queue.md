@@ -110,6 +110,7 @@ captioned `not sent`.
 - After a prompt error the session stays live and idle: same agent process, connection and workspace. The failed prompt
   stays in the transcript and is not put back in the queue or retried. Remaining entries stay queued and paused.
 - If Stop or sending a steering prompt breaks the connection, the saved turn shows the original error on Continue.
+  If the agent has already rejected the prompt, the saved turn keeps that rejection even if Stop subsequently fails.
   Messages prepared for injection stay queued until the agent accepts them.
 - Resume Queue (button or Session → `Resume Queue`, ⇧⌘R) clears the pause. When idle, the queue is sent at once; while a
   turn runs, it drains when that turn ends. The menu item is enabled for an idle or running session with a paused

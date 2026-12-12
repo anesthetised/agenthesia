@@ -857,10 +857,13 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                 cancelPermissions()
                 cancelInputs()
                 do {
-                    try await record([
-                        try SessionEvent.queuePaused(true).storedEvent(),
-                        try SessionEvent.failed(id: id, message: String(describing: error)).storedEvent(),
-                    ])
+                    try await record(
+                        [
+                            try SessionEvent.queuePaused(true).storedEvent(),
+                            try SessionEvent.failed(id: id, message: String(describing: error)).storedEvent(),
+                        ],
+                        failingTurn: id
+                    )
                     report(.failed(String(describing: error)))
                     do { _ = try await injectionTask?.value } catch {
                         if !(error is CancellationError && status == .stopping) { throw error }

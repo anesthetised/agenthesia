@@ -41,14 +41,14 @@ Several ADRs below were written before that rule and describe UI behavior. They 
 | [0023](0023-session-files.md) | Session files and their initial Git revision | Accepted; committed changed paths superseded by [0024](0024-changed-files-session-base.md) |
 | [0024](0024-changed-files-session-base.md) | Compare changed files with the session base | Accepted; base pin settled by [0032](0032-worktree-merge-and-discard.md) |
 | [0025](0025-transcript-paths-and-editor-handoff.md) | Transcript paths and editor handoff | Accepted |
-| [0026](0026-app-wide-session-manager.md) | App-wide session manager | Accepted; sidebar superseded by [0039](0039-t3-style-window-layout.md); launch form superseded by [0040](0040-composer-first-session-start.md); amendment (Done mark); UI behavior, current state in [docs/behavior/sidebar.md](../behavior/sidebar.md) |
+| [0026](0026-app-wide-session-manager.md) | App-wide session manager | Accepted; sidebar superseded by [0039](0039-t3-style-window-layout.md); launch form superseded by [0040](0040-composer-first-session-start.md); amendment (Done mark); UI behavior, current state in [docs/behavior/sidebar.md](../behavior/sidebar.md), [quitting](../behavior/notifications.md#quitting) |
 | [0027](0027-recoverable-prompt-errors.md) | Keep sessions alive after prompt error responses | Accepted; empty-queue recovery superseded by [0029](0029-empty-queue-recovery.md); UI behavior, current state in [docs/behavior/queue.md](../behavior/queue.md) |
 | [0028](0028-empty-draft-sends-queue.md) | Send the queue when Command-Return has no draft | Accepted; empty-queue recovery superseded by [0029](0029-empty-queue-recovery.md); UI behavior, current state in [docs/behavior/queue.md](../behavior/queue.md) |
 | [0029](0029-empty-queue-recovery.md) | Empty queues do not block fresh prompts after recovery | Accepted; UI behavior, current state in [docs/behavior/queue.md](../behavior/queue.md) |
-| [0030](0030-notification-activation-and-identity.md) | Notification activation and identity | Accepted |
-| [0031](0031-app-icon-and-dock-tile.md) | App icon and Dock tile | Accepted |
+| [0030](0030-notification-activation-and-identity.md) | Notification activation and identity | Accepted. UI behavior, current state in [docs/behavior/notifications.md](../behavior/notifications.md#notifications) |
+| [0031](0031-app-icon-and-dock-tile.md) | App icon and Dock tile | Accepted. UI behavior, current state in [docs/behavior/notifications.md](../behavior/notifications.md#dock) |
 | [0032](0032-worktree-merge-and-discard.md) | Worktree merge and discard | Accepted; branch naming changed by an amendment of [0039](0039-t3-style-window-layout.md), implemented in #208; push and pull requests added by [0045](0045-push-and-pull-requests.md); start from `HEAD` superseded by [0047](0047-worktrees-from-the-fetched-upstream.md) |
-| [0033](0033-agent-sign-in.md) | Agent sign-in | Accepted |
+| [0033](0033-agent-sign-in.md) | Agent sign-in | Accepted. UI behavior, current state in [docs/behavior/session-start.md](../behavior/session-start.md#session-sign-in) |
 | [0034](0034-agent-installs-with-user-runtimes.md) | Agent installs with user-provided runtimes | Accepted |
 | [0035](0035-installer-storage-and-script-policy.md) | Installer storage and npm script policy | Accepted |
 | [0036](0036-agent-settings-and-installed-sessions.md) | Agent settings and sessions of installed agents | Accepted; UI behavior, current state in [docs/behavior/agents-settings.md](../behavior/agents-settings.md) |
@@ -56,7 +56,7 @@ Several ADRs below were written before that rule and describe UI behavior. They 
 | [0038](0038-pre-session-sign-in.md) | Sign in before a session | Accepted; UI behavior, current state in [docs/behavior/agents-settings.md](../behavior/agents-settings.md) |
 | [0039](0039-t3-style-window-layout.md) | A window layout after T3 Code | Accepted; amended (sidebar row, inspector, docked permission); amended (user blocks, collapsed thoughts, plan, context usage); what Settled means superseded by [0050](0050-settled-is-the-users-decision.md); UI behavior, current state in [docs/behavior/sidebar.md](../behavior/sidebar.md), [docs/behavior/composer.md](../behavior/composer.md) |
 | [0040](0040-composer-first-session-start.md) | Start a session from the composer | Accepted; amended (mode and model hints); amended (first message shows at once); checkout choice added by [0043](0043-sessions-in-the-project-folder.md); UI behavior, current state in [docs/behavior/session-start.md](../behavior/session-start.md) |
-| [0041](0041-review-pane.md) | Review as a pane, with Ask agent | Accepted |
+| [0041](0041-review-pane.md) | Review as a pane, with Ask agent | Accepted. UI behavior, current state in [docs/behavior/review.md](../behavior/review.md) |
 | [0042](0042-allow-edits-in-this-worktree.md) | Allow edits in this worktree | Proposed, deferred |
 | [0043](0043-sessions-in-the-project-folder.md) | Sessions in the project folder | Accepted |
 | [0044](0044-delete-and-archive-sessions.md) | Delete and archive sessions | Accepted; settling by hand added by [0050](0050-settled-is-the-users-decision.md); UI behavior, current state in [docs/behavior/sidebar.md](../behavior/sidebar.md) |

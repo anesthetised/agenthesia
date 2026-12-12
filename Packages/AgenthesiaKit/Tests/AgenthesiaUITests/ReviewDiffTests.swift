@@ -84,24 +84,32 @@ import Testing
         // Every tenth line changed, so the diff has many hunks.
         let spread = (1...300).map { $0 % 10 == 0 ? "line \($0) edited" : "line \($0)" }.joined(separator: "\n") + "\n"
         await show(old, spread, in: textView)
+        // Finish both renders before scrolling. A suspension lets AppKit resize the clip view and
+        // move the anchor independently of show(_:) while the test is checking it.
+        let same = await RenderedDiff.make(.init(path: "file", old: old, new: spread))
+        let inserted = await RenderedDiff.make(.init(path: "file", old: old, new: "line 0\n" + spread))
+        let scroll = try #require(textView.enclosingScrollView)
+        scroll.layoutSubtreeIfNeeded()
         let middle = try #require(textView.lines.firstIndex { $0.newNumber == 150 })
         textView.scroll(toLine: middle)
         #expect(textView.topLine == middle)
         // #256: a clip view snapped to whole pixels can sit half a point above the line's top.
-        let clip = try #require(textView.enclosingScrollView?.contentView)
+        let clip = scroll.contentView
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: clip.bounds.minY - 0.5))
         #expect(textView.topLine == middle)
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + 0.5))
         textView.setSelectedRange(NSRange(location: textView.lineStarts[middle], length: 4))
         // The same document again changes nothing.
-        await show(old, spread, in: textView)
-        #expect(textView.selectedRange().length == 4 && textView.topLine == middle)
-        let inserted = "line 0\n" + spread
-        await show(old, inserted, in: textView)
+        textView.show(same)
+        scroll.layoutSubtreeIfNeeded()
+        #expect(textView.selectedRange().length == 4)
+        #expect(textView.topLine == middle)
+        textView.show(inserted)
+        scroll.layoutSubtreeIfNeeded()
         #expect(textView.selectedRange().length == 0)
         let top = try #require(textView.topLine)
         // Line 150 of the old text is line 151 now; the top shows the nearest line at or after where it stood.
-        #expect(textView.lines[top].newPosition >= 150 && textView.lines[top].newPosition <= 152)
+        #expect((150...152).contains(textView.lines[top].newPosition))
         await show(old, changed, in: textView)
         #expect(textView.topLine != nil)
     }

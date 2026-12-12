@@ -58,11 +58,12 @@ public actor ShellEnvironment {
         return result
     }
 
-    private nonisolated static func capture(
+    nonisolated static func capture(
         shell explicitShell: String?,
         inherited: [String: String],
         timeout: Duration,
-        outputLimit: Int
+        outputLimit: Int,
+        timedOut: @escaping CommandOutput.TimeoutCheck = CommandOutput.deadlineReached
     ) async -> Resolution {
         let account = accountDetails()
         let userShell = account?.shell
@@ -85,6 +86,7 @@ public actor ShellEnvironment {
             AgentCommand(executable: shell, arguments: ["-l", "-i", "-c", script], environment: launchEnvironment),
             timeout: timeout,
             limit: max(1, outputLimit),
+            timedOut: timedOut,
             complete: { parse($0, start: start, end: end) != nil }
         )
         if case .success(let bytes, let status) = outcome, status == 0,

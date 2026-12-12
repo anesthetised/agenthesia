@@ -10,10 +10,14 @@ enum CommandOutput: Equatable, Sendable {
     case launchFailed
     case cancelled
 
+    typealias TimeoutCheck = @Sendable (_ deadline: ContinuousClock.Instant, _ leaderExited: Bool) -> Bool
+    static let deadlineReached: TimeoutCheck = { deadline, _ in .now >= deadline }
+
     static func capture(
         _ command: AgentCommand,
         timeout: Duration = .seconds(5),
         limit: Int = 65_536,
+        timedOut: @escaping TimeoutCheck = deadlineReached,
         complete: @escaping @Sendable (Data) -> Bool = { _ in false }
     ) async -> CommandOutput {
         let values =
@@ -33,6 +37,7 @@ enum CommandOutput: Equatable, Sendable {
                             complete: complete,
                             timeout: timeout,
                             limit: max(1, limit),
+                            timedOut: timedOut,
                             cancelled: { cancelled.withLock { $0 } }
                         )
                     )
@@ -51,6 +56,7 @@ private enum CommandOutputCollector {
         complete: @Sendable (Data) -> Bool,
         timeout: Duration,
         limit: Int,
+        timedOut: CommandOutput.TimeoutCheck,
         cancelled: @Sendable () -> Bool
     ) -> CommandOutput {
         guard !cancelled() else { return .cancelled }
@@ -102,6 +108,7 @@ private enum CommandOutputCollector {
             complete: complete,
             timeout: timeout,
             limit: limit,
+            timedOut: timedOut,
             cancelled: cancelled
         )
         return outcome
@@ -114,10 +121,10 @@ private enum CommandOutputCollector {
         complete: @Sendable (Data) -> Bool,
         timeout: Duration,
         limit: Int,
+        timedOut: CommandOutput.TimeoutCheck,
         cancelled: @Sendable () -> Bool
     ) -> CommandOutput {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
+        let deadline = ContinuousClock.now + timeout
         var bytes = Data()
         var status: Int32 = 0
         var reaped = false
@@ -136,7 +143,7 @@ private enum CommandOutputCollector {
                     break
                 }
             }
-            if clock.now >= deadline { break }
+            if timedOut(deadline, reaped) { break }
             var descriptors = [
                 pollfd(fd: stdoutEnded ? -1 : stdout, events: Int16(POLLIN), revents: 0),
                 pollfd(fd: stderrEnded ? -1 : stderr, events: Int16(POLLIN), revents: 0),

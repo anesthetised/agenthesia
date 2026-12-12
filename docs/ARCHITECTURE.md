@@ -354,7 +354,9 @@ shrinks the table's clip view; the table relayouts and follows the end, which a 
 `ComposerAttachment` reads file URLs and image data from pasteboard items in `FileTextView` and from the card's
 `Transferable` drop destination. Both feed `SessionWindowModel.attach`. `PromptDraft` owns temporary files for images
 in the first message. `LiveSession.connected` copies them into session scratch before submission, leaving the
-originals with the draft on failure. Live pastes write there directly. A session without a project uses its working
+originals with the draft on failure. If copying fails, the attempt removes only the copies it created. If submission
+throws, it checks saved history first because the append can succeed before the controller fails. An unreadable
+log leaves the copies in place. Live pastes write to scratch directly. A session without a project uses its working
 directory. For project sessions `SessionManager.imageFolder` names a separate `attachments-<session UUID>` child of
 the scratch root. Delete moves that folder to the Trash and never looks up files by URI in the event log.
 

@@ -408,7 +408,21 @@ public final class LiveSession {
         }
         guard let initialPrompt, let controller, let initialImageFolder else { return }
         let attachments = try initialPrompt.attachmentsForSubmission(in: initialImageFolder)
-        try await controller.submit(Self.content(initialPrompt.text, attachments: attachments, checkout: checkout))
+        do {
+            try await controller.submit(
+                Self.content(initialPrompt.text, attachments: attachments.urls, checkout: checkout)
+            )
+        } catch {
+            // Submission can fail after appending the prompt but before publishing it. Keep the copies if
+            // the log contains a prompt or we cannot read it back. This was the session's first submission.
+            if !attachments.copies.isEmpty,
+                let saved = try? await SessionController.restore(id: controller.session.id, store: library.store()),
+                saved.queuedPrompts.isEmpty, !saved.transcript.items.contains(where: { $0.message?.role == .user })
+            {
+                for copy in attachments.copies { copy.discard() }
+            }
+            throw error
+        }
         self.initialPrompt = nil
         onInitialPromptSubmitted?()
         onInitialPromptSubmitted = nil

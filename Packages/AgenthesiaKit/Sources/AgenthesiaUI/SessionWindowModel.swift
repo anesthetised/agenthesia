@@ -616,7 +616,7 @@ import os
             pendingDelete = PendingDelete(
                 session: record,
                 summary: summary,
-                hasProjectImages: sessions.projectImages(for: record.id) != nil
+                hasProjectImages: try sessions.projectImages(for: record.id) != nil
             )
         } catch { showAlert("Cannot Delete the Session", error) }
     }

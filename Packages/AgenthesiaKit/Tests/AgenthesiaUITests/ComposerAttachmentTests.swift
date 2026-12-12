@@ -114,5 +114,17 @@ import UniformTypeIdentifiers
             return nil
         }
         #expect(try await load(preview) == .file(file))
+        let generic = NSItemProvider()
+        generic.registerDataRepresentation(for: .url, visibility: .all) { done in
+            done(file.dataRepresentation, nil)
+            return nil
+        }
+        #expect(try await load(generic) == .file(file))
+        let web = NSItemProvider()
+        web.registerDataRepresentation(for: .url, visibility: .all) { done in
+            done(Data("https://example.com/image.png".utf8), nil)
+            return nil
+        }
+        await #expect(throws: (any Error).self) { try await load(web) }
     }
 }

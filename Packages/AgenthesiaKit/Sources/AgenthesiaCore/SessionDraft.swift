@@ -37,15 +37,44 @@ public struct PromptDraft: Equatable, Sendable {
         if folder == nil { staged[url] = StagedImage(url) }
     }
 
+    /// A scratch file can be replaced while the log write is in flight, especially in a session's working
+    /// directory. Rollback unlinks only a file we successfully copied and that is still ours.
+    struct ImageCopy {
+        let url: URL
+        private let file: stat
+
+        init(_ original: URL, in folder: URL) throws {
+            url = folder.appending(component: original.lastPathComponent)
+            try FileManager.default.copyItem(at: original, to: url)
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            file = info
+        }
+
+        func discard() {
+            var info = stat()
+            if lstat(url.path, &info) == 0, info.st_dev == file.st_dev, info.st_ino == file.st_ino {
+                unlink(url.path)
+            }
+        }
+    }
+
     /// Copy only our own staged files. A failed submission leaves the originals available for another start.
-    func attachmentsForSubmission(in folder: URL) throws -> [URL] {
-        guard !staged.isEmpty else { return attachments }
+    func attachmentsForSubmission(in folder: URL) throws -> (urls: [URL], copies: [ImageCopy]) {
+        guard !staged.isEmpty else { return (attachments, []) }
         let directory = try Self.prepareFolder(folder)
-        return try attachments.map { url in
-            guard staged[url] != nil else { return url }
-            let destination = directory.appending(component: url.lastPathComponent)
-            try FileManager.default.copyItem(at: url, to: destination)
-            return destination
+        var copies: [ImageCopy] = []
+        do {
+            let urls = try attachments.map { url in
+                guard staged[url] != nil else { return url }
+                let copy = try ImageCopy(url, in: directory)
+                copies.append(copy)
+                return copy.url
+            }
+            return (urls, copies)
+        } catch {
+            for copy in copies { copy.discard() }
+            throw error
         }
     }
 

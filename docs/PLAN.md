@@ -413,12 +413,14 @@ Progress:
   becomes a scratch file and an ordinary link ([ADR-0018](adr/0018-composer-attachments.md)). Swift Testing uses
   private pasteboards and item providers for text, file previews, mixed items, PNG, JPEG, TIFF and corrupt data.
   MockAgent checks cover retry after cancellation, link order, Archive, Continue and cleanup with and without a
-  project. Local lint and package tests passed with the two transcript Copy tests skipped to preserve the general
-  pasteboard. The full suite and coverage are left to CI. Checked in the Debug app with a temporary nonactivating
-  entry point, an isolated home, MockAgent and the production `RootView` in `OffscreenWindow`, in light and dark.
-  TIFF paste in the first message and PNG paste in a live session used a private pasteboard. Return sent each
-  image alone, with one scratch link and an empty composer afterwards. The system Paste menu, physical dragging,
-  system prompts and VoiceOver were not checked.
+  project. Tests also cover a collision on the second copy, failures before and after appending the first prompt,
+  a replaced file and a failed lookup during Delete. Local lint and package tests passed with the two transcript
+  Copy tests skipped to preserve the general pasteboard. The full suite and coverage are left to CI.
+  Checked in the Debug app with a temporary nonactivating entry point, an isolated home, MockAgent and the
+  production `RootView` in `OffscreenWindow`, in light and dark. TIFF paste in the first message and PNG paste
+  and simulated drag in a live session used a private pasteboard. Return sent each image alone, with one scratch
+  link and an empty composer afterwards. Relaunch recovered both sessions and all four readable PNG links from
+  the drag check. The system Paste menu, physical dragging, system prompts and VoiceOver were not checked.
 - #388 (2026-12-12) moved [review](behavior/review.md), [session sign-in](behavior/session-start.md#session-sign-in),
   [notifications, the Dock and quitting](behavior/notifications.md) out of ARCHITECTURE.md. Checked against Swift
   sources, test cases and ADRs. No new running-app checks. The behavior index still waits for #376.

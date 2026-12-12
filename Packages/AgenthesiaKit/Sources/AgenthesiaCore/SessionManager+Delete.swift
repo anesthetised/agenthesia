@@ -61,6 +61,7 @@ extension SessionManager {
         guard !isDiscarding(id), !isMerging(id), !deletingIDs.contains(id) else { throw DeleteError.busy }
         deletingIDs.insert(id)
         defer { deletingIDs.remove(id) }
+        let images = try projectImages(for: id)
         if let project = try await library.project(id: session.projectID) {
             if let folder = scratchFolder(of: session, project: project) {
                 if FileManager.default.fileExists(atPath: folder.path) { try trash(folder) }
@@ -73,7 +74,7 @@ extension SessionManager {
                 }
             }
         }
-        if let images = projectImages(for: id) { try trash(images) }
+        if let images { try trash(images) }
         for owner in owners where owner.sessionID == id { await end(owner) }
         try await library.store().deleteSession(id)
         logs[id] = nil
@@ -86,12 +87,14 @@ extension SessionManager {
         root.appending(component: "attachments-\(id)", directoryHint: .isDirectory)
     }
 
-    package func projectImages(for id: UUID) -> URL? {
+    package func projectImages(for id: UUID) throws -> URL? {
         let folder = Self.imageFolder(for: id, in: scratchRoot)
-        guard let values = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-            values.isDirectory == true, values.isSymbolicLink == false
-        else { return nil }
-        return folder
+        var info = stat()
+        guard lstat(folder.path, &info) == 0 else {
+            if errno == ENOENT { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return info.st_mode & S_IFMT == S_IFDIR ? folder : nil
     }
 
     package func imageFolder(for session: SessionRecord, withoutProject: Bool) -> URL {

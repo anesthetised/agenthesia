@@ -10,12 +10,10 @@ enum ComposerAttachment: Transferable, Equatable {
     case image(Data, extension: String)
 
     static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(importedContentType: .fileURL) { data in
-            guard let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
+        ProxyRepresentation(importing: { (url: URL) -> Self in
+            guard url.isFileURL else { throw CocoaError(.fileReadCorruptFile) }
             return .file(url)
-        }
+        })
         representation(.png)
         representation(.jpeg)
         representation(.gif)

@@ -361,8 +361,11 @@ the worktree point there. A draft that is a bare `/word` lists the matching comm
 per-session prompt queue ([ADR-0010](adr/0010-prompt-queue-and-steering.md), [ADR-0021](adr/0021-prompt-queue-lifecycle.md);
 [behavior](behavior/queue.md)).
 Return sends when idle with an empty queue, clearing a retained empty pause; otherwise it queues the
-draft. A completed turn drains the queue as one prompt. Queue snapshots record text, attachments, editing, removal and
-order in the existing event log. Dequeue and one `promptMessage` event per message commit atomically;
+draft. A completed turn drains the queue as one prompt. The controller still writes whole-queue snapshots
+(`queueChanged`). Replay also accepts `session.queueAppended` ([ADR-0051](adr/0051-turns-between-sessions.md)),
+whose version 1 payload is one `QueuedPrompt`. It appends the prompt unless its UUID is already queued. A later
+snapshot replaces the queue. Older readers skip the new kind but would fail on a new case of `session.event`.
+Dequeue and one `promptMessage` event per message commit atomically;
 the messages retain their UUIDs, share a turn ID and display “sent together”, with a unique event
 sequence per transcript row. Each `QueuedPrompt` carries its `Origin` ([ADR-0049](adr/0049-built-in-agenthesia-mcp-server.md)):
 `user`, or `session(id, turnID)`, `delegation(taskID)`, `delivery(taskID)` and `task(taskID)` for turns that the app's

@@ -41,6 +41,12 @@ public enum SessionEvent: Codable, Equatable, Sendable {
 
     static let kind = "session.event"
     static let updateKind = "acp.session/update"
+    static let queueAppendedKind = "session.queueAppended"
+
+    /// A kind of its own so older readers skip it. An unknown case of `session.event` would fail replay (ADR-0051).
+    static func queueAppended(_ prompt: QueuedPrompt) throws -> NewEvent {
+        NewEvent(kind: queueAppendedKind, payload: try JSONEncoder().encode(prompt))
+    }
 
     func storedEvent() throws -> NewEvent {
         NewEvent(kind: Self.kind, payload: try JSONEncoder().encode(self))

@@ -202,6 +202,11 @@ Wave 3 now also depends on the core: #60 on #356, #317 on #355–#357, #318 on #
 
 Progress:
 
+- #357 (event and reducer only, ADR-0051) adds replay of `session.queueAppended` alongside `queueChanged`.
+  Swift Testing covers a snapshot without origins, a prompt with its origin and attachment, duplicate UUIDs,
+  snapshot replacement, restoration from SQLite, unknown versions and malformed prompts. No running-app check
+  or benchmark for this slice. The controller still writes snapshots. After #356 come the writers, reply task
+  IDs, submission and drain rules.
 - #355 (one log writer per session) is in review: `SessionLog` chains every append to a session's log; `SessionManager`
   keeps one per session id for the controller and its own appends (worktree outcomes, pull requests), and
   `SessionLibrary.record` is gone. A controller hands another writer's events to its transcript at once, reads events

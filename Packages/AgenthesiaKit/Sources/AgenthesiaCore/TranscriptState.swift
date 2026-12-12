@@ -247,6 +247,9 @@ public struct TranscriptState: Equatable, Sendable {
         } else if event.event.kind == SessionEvent.kind {
             let local = try JSONDecoder().decode(SessionEvent.self, from: event.event.payload)
             apply(local, sequence: event.sequence, timestamp: event.event.timestamp)
+        } else if event.event.kind == SessionEvent.queueAppendedKind {
+            let prompt = try JSONDecoder().decode(QueuedPrompt.self, from: event.event.payload)
+            if !queuedPrompts.contains(where: { $0.id == prompt.id }) { queuedPrompts.append(prompt) }
         } else if event.event.kind == PullRequest.kind {
             let opened = try JSONDecoder().decode(PullRequest.self, from: event.event.payload)
             pullRequest = opened

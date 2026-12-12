@@ -55,8 +55,7 @@ struct SidebarShelves: View {
             settled: settledOpen ? settled?.rows.count : nil
         )
         VStack(spacing: 0) {
-            // Mounted also without rows, at no height: a row that moves here is inserted into a table that exists,
-            // which animates, where a new table would show its rows only a few frames later.
+            // Keep the empty table mounted at zero height. A new table would show the first row a few frames late.
             SidebarShelf(
                 model: model,
                 section: working,

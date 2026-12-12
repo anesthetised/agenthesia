@@ -32,8 +32,10 @@ has no selected row. The search text and the selection belong to the window.
   moves between sections as its status changes; settling a session moves it to Settled, `Unsettle Session` and
   Continue move it back up.
   `Prompt failed` and `Queue paused` rows are idle: they sit among the idle rows of the list.
-- A row's move between the list and the Working shelf, or in and out of either, animates: the light spring of the
-  shelves (about 0.25 s). Under Reduce Motion, and while a search filters or is cleared, rows change at once.
+- When a row moves between the list and Working, it appears immediately at its destination. The first Working
+  row and its header appear together. The row leaves its old position with the shelves' light spring (about 0.25 s),
+  and an empty Working shelf folds away. If rows trade places in one update, both lists change at once. Under
+  Reduce Motion, and while a search filters or is cleared, all changes are immediate.
 - A *done* row moves down among the idle rows once the end of the finished turn has been on screen in an active window
   (scrolled up away from the end, it stays). A turn that ends while its session is shown at the end of its transcript
   in an active window is seen at once: its row goes straight to the idle rows, without a frame as done.
@@ -215,6 +217,8 @@ is `Settle the session first`. Each change refreshes the window's history; other
 their next refresh, and a finished deletion triggers one in every window.
 
 ## Changes
+
+- 2026-12-12, #423: a row appears immediately on arrival in either list. The Working header appears with its first row.
 
 - 2026-11-20, #353 ([ADR-0050](../adr/0050-settled-is-the-users-decision.md)): Settled is stored. Saved sessions that
   are not settled stay in the list; `Settle Session` replaces End Session (menu, toolbar, row) and saved rows in the list

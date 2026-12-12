@@ -148,6 +148,8 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
 - Send starts the session with the selected project, agent and hints, holds the message as its first prompt, and
   clears the draft at once. The window switches to the starting session.
 - The first message is submitted like a typed prompt (when ready) as soon as the session is idle for the first time.
+  If [Stop All Agents](queue.md#pausing) was used during startup or sign-in, the message waits in the paused
+  queue instead. Startup and sign-in can still finish.
 
 ## While starting
 
@@ -215,6 +217,7 @@ Continuing a saved session (Continue, ⇧⌘C) does not go through the draft; se
 
 ## Changes
 
+- 2026-12-12, #358. Stop All Agents holds the first message through startup and sign-in.
 - 2026-12-12, #383: a draft keeps pasted images during startup and on retry.
 
 - 2026-12-12, #388: documented session sign-in, retry and the two cancellation actions.

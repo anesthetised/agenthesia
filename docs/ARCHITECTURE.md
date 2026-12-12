@@ -182,6 +182,9 @@ and `SessionWorkspace.worktreeBase` names what it shows. Send with a nonempty `P
 submitted. `LiveSession.initialPrompt` holds it in memory (not in the queue, which belongs to a session record) until
 the session is idle for the first time: `connected`, after `session/new` or after sign-in, submits it with intent
 `whenReady` like a typed prompt, and a failed submission fails startup.
+If Stop All Agents reached this owner during startup or sign-in, `LiveSession.pauseOnConnect` carries the pause
+until the record exists. `SessionController.holdInitialPrompt` then stores the pause and the first draft together.
+With no draft, including on Continue, the controller pauses the queue as it would for an idle session.
 If startup fails or is cancelled, including during sign-in, the owner is no longer live and still
 holds its prompt; `SessionWindowModel.abandonedStart` reports it, and `RootView` calls `returnToDraft`, which puts
 the prompt back into the draft with the owner's error and ends the owner, so the sidebar does not list it.
@@ -640,6 +643,10 @@ its `WindowTarget` URL as a notification does, and an option answers through `Se
 from diff content and `PermissionCommand.isCutOnBoard`. `WindowPresence` counts visible main-capable windows from
 AppKit window notifications. Tests cover view sizes and entries as data. Only the running app can exercise the system
 item itself (see [M16](PLAN.md#m16-multi-agent-workflow-2026-11-07) for the scope of those checks).
+
+`SessionCommands` and `SessionMenuBarContent` share `StopAllAgentsButton` and the app delegate's manager, independent
+of window focus. `SessionManager.canStopAllAgents` looks for a live owner's running turn, including a turn waiting
+for input. Starting, stopping and idle sessions do not enable the command ([ADR-0051](adr/0051-turns-between-sessions.md)).
 
 **Window close and quit** ([ADR-0026](adr/0026-app-wide-session-manager.md),
 [behavior](behavior/notifications.md#quitting)). Closing a window detaches it, clears its shown session and stops
@@ -1276,6 +1283,9 @@ agent process ──stdout──▶ JSONRPC.Connection ──▶ ACP v1 adapter 
    cannot slip an automatic drain past it. A public queue operation captures the generation at entry and checks it
    again inside the coordinator: an earlier send-now or resume that waited behind an edit cannot supersede a later Stop.
    A pending interrupt is superseded by a manual Stop, which never causes an automatic drain.
+   `SessionManager.stopAllAgents` rechecks availability and starts one immediate main-actor task per live owner.
+   Each reserves its Stop before the manager yields, so a delayed write or cancellation in one session cannot
+   let another start a queued turn. The writes and cancellations finish independently.
 
 **Dispatch queues instead of actors.** Work that blocks a thread, or that must keep the order of its own calls, runs on
 a Dispatch queue outside the cooperative pool: the Git CLI and the scans and diffs on top of it (`Workspace`, with

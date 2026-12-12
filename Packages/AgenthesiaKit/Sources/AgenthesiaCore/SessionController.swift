@@ -923,6 +923,19 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         }
     }
 
+    /// Stop All overtook launch. The first draft predates Stop, so save it with the pause instead of
+    /// submitting it as a fresh user message that would clear an empty pause.
+    func holdInitialPrompt(_ content: [ACP.ContentBlock]) async throws {
+        guard status == .idle else { throw SessionError.invalidState }
+        try Self.validate(content)
+        queuePaused = true
+        try await record([
+            try SessionEvent.queuePaused(true).storedEvent(),
+            try SessionEvent.queueAppended(QueuedPrompt(content: content)),
+        ])
+        publishTranscript()
+    }
+
     /// Requests cancellation, but keeps recording updates until the prompt response arrives.
     public func stop() async throws {
         cancelInputs()

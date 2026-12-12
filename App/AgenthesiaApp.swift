@@ -17,7 +17,7 @@ struct AgenthesiaApp: App {
         }
         .defaultSize(width: 1000, height: 700)
         .commands {
-            FileCommands(); SessionCommands()
+            FileCommands(); SessionCommands(sessions: lifecycle.sessions)
         }
         #if DEBUG
             .commands { RenderingLabCommands() }

@@ -30,6 +30,34 @@ import Testing
         #expect(menu.needsYou.isEmpty && menu.working.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func stopAllFollowsRunningTurnsEvenWhenOnlyNeedsYouIsListed(dark: Bool) async throws {
+        _ = NSApplication.shared
+        let (directory, manager, agent) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let menu = NSHostingMenu(
+            rootView: SessionMenuBarContent(sessions: manager).environment(\.colorScheme, dark ? .dark : .light)
+        )
+        let title = "Stop All Agents"
+        menu.update()
+        let disabled = try #require(menu.item(withTitle: title))
+        #expect(!disabled.isEnabled && disabled.keyEquivalent.isEmpty)
+
+        let owner = manager.start(directory: directory, agent: agent)
+        await owner.startup?.value
+        let controller = try #require(owner.controller)
+        try #require(await owner.submit("run test"))
+        try await waitUntil { !controller.pendingPermissions.isEmpty }
+        menu.update()
+        let item = try #require(menu.item(withTitle: title))
+        try #require(item.isEnabled)
+        menu.performActionForItem(at: menu.index(of: item))
+        try await waitUntil { controller.status == .idle && controller.queuePaused }
+        menu.update()
+        #expect(menu.item(withTitle: title)?.isEnabled == false)
+        await manager.closeAll()
+    }
+
     @Test func aPermissionRequestIsANeedsYouEntryWithTheTitleAndReasonAndAnswersFromTheMenu() async throws {
         let (directory, manager, agent) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -22,6 +22,8 @@ system; the app has no setting for it.
 - **Working** — one item per session on the sidebar's Working shelf (in a turn), `title · step`, where the step is
   the plan entry in progress, or else `title · Working 1m 12s`, the sidebar's shelf time, so the menu agrees with the
   sidebar. A starting session with neither shows its title only. Idle sessions are not listed. An item opens the session. A section with no sessions is left out.
+- **Stop All Agents** stops all running turns and [pauses every live queue](queue.md#pausing) without opening a
+  window. It is disabled when no turn runs. A turn waiting under Needs You counts, even with no Working section.
 - **New Session** opens a window with the draft.
 - **Open Agenthesia** opens a window with the draft and brings the app forward; it is shown only while no window is
   open, because the app keeps running after its last window closes.
@@ -39,6 +41,7 @@ system; the app has no setting for it.
 
 ## Changes
 
+- 2026-12-12, #358. Stop All Agents is available from the menu bar even with no window open.
 - 2026-11-19, #352: Working lists the sessions on the sidebar's Working shelf, so idle sessions are no longer listed.
 - 2026-11-10, #374: an option answers the request the submenu listed, not whichever is oldest when it is clicked.
 - 2026-11-09, #228: the menu bar item, its menu and the count.

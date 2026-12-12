@@ -19,7 +19,7 @@ public struct SessionMenuBarLabel: View {
     }
 }
 
-/// The menu bar item's menu: Needs You, Working, New Session, and Open Agenthesia when no window is open (ADR-0046).
+/// The menu bar item's session lists and app-wide commands (ADR-0046, ADR-0051).
 /// A session opens through its `WindowTarget` URL, as a notification does (ADR-0030).
 public struct SessionMenuBarContent: View {
     private let sessions: SessionManager
@@ -41,6 +41,7 @@ public struct SessionMenuBarContent: View {
             Section("Working") { ForEach(menu.working) { entry($0) } }
         }
         Divider()
+        StopAllAgentsButton(sessions: sessions)
         Button("New Session", action: showWindow)
         if !windows.isOpen { Button("Open Agenthesia", action: showWindow) }
     }

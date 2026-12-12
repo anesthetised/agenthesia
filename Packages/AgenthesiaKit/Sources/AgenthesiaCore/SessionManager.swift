@@ -125,6 +125,21 @@ public final class SessionManager {
         await owner.stop()
     }
 
+    public var canStopAllAgents: Bool {
+        owners.contains { $0.isLive && $0.controller?.runningTurnID != nil }
+    }
+
+    /// Stop All Agents (ADR-0051) also pauses idle sessions. Reserve every Stop on the main actor before
+    /// yielding, so a slow cancellation cannot let another session drain its queue.
+    public func stopAllAgents() async {
+        guard canStopAllAgents else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for owner in owners where owner.isLive {
+                group.addImmediateTask { @MainActor in await owner.stop() }
+            }
+        }
+    }
+
     /// Every live session reports here once for every turn, right after the turn's end is recorded (#356); delegation
     /// delivers results from here (#317).
     func turnEnded(_ end: TurnEnd) {

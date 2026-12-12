@@ -1,15 +1,16 @@
-import AgenthesiaCore
+public import AgenthesiaCore
 public import SwiftUI
 
 extension FocusedValues {
     @Entry var sessionWindow: SessionWindowModel?
 }
 
-/// Session actions follow the key window's selection, even when its composer has focus.
+/// Session actions follow the key window's selection, except for the app-wide Stop All Agents.
 public struct SessionCommands: Commands {
     @FocusedValue(\.sessionWindow) private var model
+    private let manager: SessionManager
 
-    public init() {}
+    public init(sessions: SessionManager) { manager = sessions }
 
     public var body: some Commands {
         // Read in the body, so the menu follows the sidebar.
@@ -67,6 +68,7 @@ public struct SessionCommands: Commands {
             Button("Stop") { Task { [model] in await model?.stop() } }
                 .keyboardShortcut(".", modifiers: .command)
                 .disabled(model?.canStop != true)
+            StopAllAgentsButton(sessions: manager)
             Button("Continue") { model?.continueRestored() }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
                 .disabled(model?.canContinue != true)

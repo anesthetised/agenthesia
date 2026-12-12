@@ -1,5 +1,6 @@
 import Foundation
 import Persistence
+import TestSupport
 import Testing
 
 @testable import AgenthesiaCore
@@ -66,6 +67,73 @@ import Testing
         #expect(closed.turnID == closedID && closed.reason == .finished(.cancelled))
         #expect(await ends.next(isolation: #isolation) == nil)
         #expect(owner.state == .ended(.closed))
+    }
+
+    @Test func stopAllCancelsTwoTurnsAndPausesAllThreeQueuesBeforeYielding() async throws {
+        let (directory, manager) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let agent = try mock()
+        let owners = (0..<3).map { _ in manager.start(directory: directory, agent: agent) }
+        for owner in owners { await owner.startup?.value }
+        let controllers = try owners.map { try #require($0.controller) }
+        #expect(!manager.canStopAllAgents)
+        await manager.stopAllAgents()
+        #expect(controllers.allSatisfy { !$0.queuePaused })
+
+        // MockAgent waits for each permission indefinitely. Neither turn can finish on its own.
+        var ends: [TurnEnd] = []
+        manager.onTurnEnded = { ends.append($0) }
+        for owner in owners.prefix(2) { try #require(await owner.submit("run test")) }
+        try await waitUntil { controllers.prefix(2).allSatisfy { !$0.pendingPermissions.isEmpty } }
+        try #require(await owners[0].submit("later"))
+        let running = Set(controllers.compactMap(\.runningTurnID))
+        #expect(running.count == 2 && manager.canStopAllAgents)
+
+        let stop = Task.immediate { await manager.stopAllAgents() }
+        #expect(controllers.allSatisfy { $0.queuePaused })
+        #expect(controllers.prefix(2).allSatisfy { $0.status == .stopping })
+        #expect(!manager.canStopAllAgents)
+        await stop.value
+        try await waitUntil { controllers.allSatisfy { $0.status == .idle } }
+        #expect(ends.count == 2 && Set(ends.map(\.turnID)) == running)
+        #expect(ends.allSatisfy { $0.reason == .finished(.cancelled) })
+        #expect(controllers.allSatisfy { $0.pendingPermissions.isEmpty && $0.queuePaused })
+        #expect(controllers[0].queuedPrompts.map(\.text) == ["later"])
+        #expect(!manager.canStopAllAgents)
+        await manager.closeAll()
+        let store = try await manager.library.store()
+        for controller in controllers {
+            let saved = try await SessionController.restore(id: controller.session.id, store: store)
+            #expect(saved.transcript.queuePaused)
+            #expect(saved.queuedPrompts == controller.queuedPrompts)
+        }
+    }
+
+    @Test func stopAllHoldsAnEarlierDraftThroughStartupAndSkipsClosedOwners() async throws {
+        let (directory, manager) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let agent = try mock()
+        let closed = manager.start(directory: directory, agent: agent)
+        let running = manager.start(directory: directory, agent: agent)
+        await closed.startup?.value
+        await closed.close()
+        await running.startup?.value
+        let gate = Gate()
+        manager.environment = { (await gate.wait(), nil) }
+        let starting = manager.start(directory: directory, agent: agent, initialPrompt: .init(text: "first"))
+        try await waitUntil { gate.entered }
+        #expect(!manager.canStopAllAgents)
+        try #require(await running.submit("run test"))
+        await manager.stopAllAgents()
+        #expect(closed.controller?.queuePaused == false)
+        gate.release()
+        await starting.startup?.value
+        let controller = try #require(starting.controller)
+        #expect(starting.state == .connected && starting.initialPrompt == nil)
+        #expect(controller.status == .idle && controller.queuePaused)
+        #expect(controller.queuedPrompts.map(\.text) == ["first"])
+        #expect(controller.transcript.items.isEmpty)
+        await manager.closeAll()
     }
 
     @Test func runsSeveralSessionsAndEndsThemOneByOne() async throws {

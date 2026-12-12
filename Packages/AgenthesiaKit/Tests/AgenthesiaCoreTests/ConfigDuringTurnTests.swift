@@ -319,7 +319,8 @@ private actor TurnConnection: ACP.AgentConnection {
         #expect(restored.queueError == nil)
     }
 
-    @Test func aFailedResumeKeepsTheQueuePausedWithItsLatestError() async throws {
+    @Test(arguments: [false, true])
+    func aFailedResumeKeepsTheQueuePausedWithItsLatestError(openForm: Bool) async throws {
         let (session, connection, store, directory) = try await running()
         defer { try? FileManager.default.removeItem(at: directory) }
         try await session.setConfigOption("model", to: .select("large"))
@@ -327,6 +328,19 @@ private actor TurnConnection: ACP.AgentConnection {
         await connection.sendMalformedResponses(2)
         await connection.finish(.endTurn)
         try await waitUntil { session.queueError != nil }
+        let agentID = try #require(session.session.agentSessionID)
+        let form =
+            openForm
+            ? Task {
+                await session.requestInput(
+                    .init(
+                        message: "Name",
+                        mode: .form(.init(properties: [:])),
+                        scope: .session(agentID, toolCallId: nil)
+                    )
+                )
+            } : nil
+        if openForm { try await waitUntil { !session.pendingInputs.isEmpty } }
         for attempt in [2, 1] {
             if attempt == 1 { await #expect(throws: DecodingError.self) { try await session.resumeQueue() } }
             #expect(session.queueError?.details?.contains("Bad settings \(attempt)") == true)
@@ -334,6 +348,13 @@ private actor TurnConnection: ACP.AgentConnection {
             let saved = try await SessionController.restore(id: session.session.id, store: store)
             #expect(saved.transcript == session.transcript)
             #expect(saved.queuedPrompts.map(\.text) == ["waiting"])
+            #expect(await connection.calls == ["prompt work"])
+        }
+        if let form {
+            let request = try #require(session.pendingInputs.first)
+            #expect(session.answerInput(request.id, with: .init(action: .decline)))
+            #expect(await form.value.action == .decline)
+            try #require(session.queuePaused)
             #expect(await connection.calls == ["prompt work"])
         }
         try await session.resumeQueue()

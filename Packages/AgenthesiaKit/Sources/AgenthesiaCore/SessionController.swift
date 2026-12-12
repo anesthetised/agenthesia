@@ -559,6 +559,8 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                 let task = Task {
                     // Keep the complete draft durable without claiming it was delivered or dequeuing anything.
                     try await self.record([try SessionEvent.injectionPrepared(prompts).storedEvent()])
+                    // Close keeps a prepared draft in the journal. No wire request has started here.
+                    if self.status == .closed { return false }
                     guard self.stopGeneration == generation, self.status == .running else { throw CancellationError() }
                     guard self.turnID == turnID, self.promptStarted else { return false }
                     try await connection.inject(prompts.flatMap { $0.origin.wrapped($0.content) }, in: agentID)
@@ -587,9 +589,14 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                 self.injectionTask = nil
                 self.publishTranscript()
                 if inserted { return }
-                // The prior wire turn ended while the preparation was committed. Send a fresh turn.
-                try await self.waitForTurn()
-                guard self.status == .idle, self.stopGeneration == generation else { throw SessionError.invalidState }
+                // The prior wire turn ended while the preparation was committed. A deliberate close may
+                // cancel that turn before or during this wait; the unsent draft stays in the saved queue.
+                do { try await self.waitForTurn() } catch is CancellationError where self.status == .closed {}
+                if self.status == .closed || self.stopGeneration != generation {
+                    disposition = .held
+                    return
+                }
+                guard self.status == .idle else { throw SessionError.invalidState }
                 disposition = try await self.dispatch(prompts, removingQueued: true)
                 return
             }
@@ -872,9 +879,10 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                 )
                 if status == .failed {
                     unrecordedDrainError = failure
-                } else if status == .idle, !queuePaused, !isMerging, inputs.isEmpty {
-                    // Stop or a refused setting may already have paused the queue.
-                    try await pauseQueue(failure)
+                } else if status == .idle, !queuePaused {
+                    // A merge or form can defer admission. Neither clears a real settings or transport failure.
+                    let deferred = (error as? SessionError) == .invalidState && (isMerging || !inputs.isEmpty)
+                    if !deferred { try await pauseQueue(failure) }
                 }
             }
             if manual { throw error }
@@ -964,6 +972,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         admission: CheckedContinuation<Disposition, any Error>?
     ) async throws {
         var admitted = false
+        var deferredForInput = false
         // Clear the gate as soon as the terminal event commits, even if a cancel has yet to settle.
         func report(_ reason: TurnEnd.Reason) {
             turnID = nil
@@ -986,7 +995,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                     admission.resume(throwing: failure)
                 } else if let first = unsentPrompts.first, reduced.queuedPrompts.contains(where: { $0.id == first.id })
                 {
-                    admission.resume(returning: .held)
+                    admission.resume(returning: deferredForInput && !queuePaused && status == .idle ? .queued : .held)
                 } else {
                     admission.resume(throwing: SessionError.invalidState)
                 }
@@ -995,21 +1004,24 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             stopTask = nil
             promptStarted = false
             promptRejected = false
-            // The agent ended the turn without waiting for an answer.
+            // Keep a session form that prevented admission available to the user.
             cancelPermissions()
-            cancelInputs()
+            if !deferredForInput { cancelInputs() }
             publishTranscript()
             // Pending changes apply also after Stop, and after a steering prompt that Stop overtook; a steering prompt that
             // goes out applies them itself, so this finds the session running and leaves them alone.
-            let drains = !queuePaused && !steering
+            let drains = !queuePaused && (!steering || deferredForInput)
             if status == .idle, drains || !pendingConfig.isEmpty { scheduleDrain(send: drains) }
         }
         do {
             try await committed.value
             guard status == .running || status == .stopping else { throw SessionError.invalidState }
             let reason: ACP.StopReason
-            if status == .stopping {
-                // Stop can arrive while the prompt is being committed, before anything reaches the agent.
+            // A session form may have arrived during the prompt write. Defer the group without pausing it.
+            if status == .running, let first = unsentPrompts.first, first.origin != .user, !inputs.isEmpty {
+                deferredForInput = true
+            }
+            if status == .stopping || deferredForInput {
                 reason = .cancelled
             } else {
                 promptStarted = true
@@ -1029,7 +1041,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             if !admitted, !unsentPrompts.isEmpty {
                 events.append(try SessionEvent.promptsNotSent(turnID: id, prompts: unsentPrompts).storedEvent())
             }
-            if !queuePaused, reason == .refusal || (reason == .cancelled && !steering) {
+            if !queuePaused, reason == .refusal || (reason == .cancelled && !steering && !deferredForInput) {
                 queuePaused = true
                 events.append(try SessionEvent.queuePaused(true).storedEvent())
             }

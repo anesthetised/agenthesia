@@ -385,9 +385,11 @@ per-session prompt queue ([ADR-0010](adr/0010-prompt-queue-and-steering.md), [AD
 [behavior](behavior/queue.md)).
 The composer keeps its throwing submit method. The overload `submit(_:intent:origin:)` returns `started`,
 `queued`, `held` while paused or `refused` with a reason. The turn signals `started` as it invokes the wire
-prompt. Stop or close before that point reports `held` once the prompt is back in the queue.
-A message the user did not send always waits while
-paused. Return on an idle session with only held messages sends the user's draft first and clears the pause.
+prompt. Stop or close before that point reports `held` once the prompt is back in the queue. An input
+form admitted during a non-user prompt write also returns the original group to the queue. The form stays
+open, the submit reports `queued` and answering the form schedules a drain.
+A message the user did not send always waits while paused. Return on an idle session with only held
+messages sends the user's draft first and clears the pause.
 Each drain takes the longest prefix of user messages or of messages the user did not send. Send Whole Queue
 Now starts the first group, atomically appending any draft that belongs to a later group, and releases the rest.
 Each addition writes `session.queueAppended`

@@ -315,6 +315,65 @@ private actor QueueGate {
         await session.close()
     }
 
+    @Test(arguments: [false, true])
+    func aFormAdmittedDuringThePromptWriteKeepsTheIncomingMessageQueued(automatic: Bool) async throws {
+        let (session, connection, store, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var ends = turnEnds(session)
+        let reply = UUID()
+        let origin = QueuedPrompt.Origin.session(id: UUID(), turnID: UUID(), replyTaskID: reply)
+        let prompt = QueuedPrompt(content: [.init(text: "waiting")], origin: origin)
+        if automatic {
+            session.holdQueue()
+            try await session.log.append([SessionEvent.queueAppended(prompt)]).value
+        }
+        let gate = QueueGate()
+        session.appendEvents = { events, id in
+            await gate.suspend()
+            return try await store.append(events, to: id)
+        }
+        let submission = automatic ? nil : Task { await session.submit(prompt.content, origin: origin) }
+        if automatic { session.releaseQueue() }
+        await gate.waitUntilEntered()
+        session.appendEvents = { try await store.append($0, to: $1) }
+        let write = session.log.tail
+        let id = try #require(session.session.agentSessionID)
+        let form = Task {
+            await session.requestInput(
+                .init(message: "Name", mode: .form(.init(properties: [:])), scope: .session(id, toolCallId: nil))
+            )
+        }
+        try await waitUntil { session.log.tail != write }
+        // Finish the first actual wire prompt even if a regression sends it before the form is answered.
+        let finish = Task {
+            await connection.waitForPrompts(1)
+            await connection.finish(.endTurn)
+        }
+        await gate.open()
+        if let submission { #expect(await submission.value == .queued) }
+        let deferred = try #require(await ends.next(isolation: #isolation))
+        #expect(deferred.replyTaskIDs.isEmpty && deferred.reason == .finished(.cancelled))
+        try await waitUntil { session.status == .idle }
+        #expect(await connection.prompts.isEmpty)
+        #expect(!session.queuePaused && session.queueError == nil)
+        let saved = try await SessionController.restore(id: session.session.id, store: store)
+        let retained = try #require(saved.queuedPrompts.first)
+        #expect(retained.origin == origin && retained.content == prompt.content)
+        #expect(saved.transcript.items.compactMap(\.message).last?.localPromptID == retained.id)
+        if automatic { #expect(retained.id == prompt.id) }
+        try await waitUntil { !session.pendingInputs.isEmpty }
+        let request = try #require(session.pendingInputs.first)
+        #expect(saved.transcript.unansweredInputs == [request.id])
+        #expect(session.answerInput(request.id, with: .init(action: .decline)))
+        #expect(await form.value.action == .decline)
+        await finish.value
+        let sent = try #require(await ends.next(isolation: #isolation))
+        #expect(sent.replyTaskIDs == [reply])
+        #expect(await connection.prompts == [origin.wrapped(prompt.content)])
+        await session.close()
+        #expect(session.queuedPrompts.isEmpty && session.transcript.unansweredInputs.isEmpty)
+    }
+
     @Test(arguments: [false, true], [false, true])
     func aPromptStoppedOrClosedBeforeTransmissionReportsHeld(user: Bool, close: Bool) async throws {
         let (session, connection, store, directory) = try await live()
@@ -1196,7 +1255,7 @@ private actor QueueGate {
         await continued.close()
     }
 
-    @Test(arguments: ["stop", "finish", "error", "stop-error"])
+    @Test(arguments: ["stop", "finish", "error", "stop-error", "close"])
     func injectionPreparationSurvivesStopOrTurnCompletion(outcome: String) async throws {
         let stop = outcome.hasPrefix("stop")
         let (session, connection, store, directory) = try await live(strategy: .inject)
@@ -1215,13 +1274,16 @@ private actor QueueGate {
             }
             return try await store.append(events, to: id)
         }
-        let steering = Task { try await session.submit([.init(text: "draft")], intent: .allNow) }
+        let steering = Task { await session.submit([.init(text: "draft")], intent: .allNow, origin: .user) }
         await gate.waitUntilEntered()
         let stopping: Task<Void, any Error>?
         if stop {
             stopping = Task { try await session.stop() }
             while session.status != .stopping { await Task.yield() }
             if outcome == "stop-error" { await connection.rejectTurn() }
+        } else if outcome == "close" {
+            stopping = Task { await session.close() }
+            try await waitUntil { session.status == .closed }
         } else {
             stopping = nil
             if outcome == "error" { await connection.rejectTurn() } else { await connection.finish(.endTurn) }
@@ -1230,12 +1292,16 @@ private actor QueueGate {
         }
         session.appendEvents = { try await store.append($0, to: $1) }
         await gate.open()
-        try await steering.value
+        let disposition = await steering.value
         try await stopping?.value
         #expect(await connection.injections.isEmpty)
-        if stop {
-            while session.status != .idle { await Task.yield() }
-            #expect(session.queuePaused)
+        if stop || outcome == "close" {
+            #expect(disposition == .held)
+            if stop {
+                try await waitUntil { session.status == .idle }
+                #expect(session.queuePaused)
+            }
+            #expect(await connection.prompts.count == 1)
             #expect(session.queuedPrompts.map(\.text) == ["retained", "draft"])
             #expect(session.transcript.items.compactMap(\.message).count == 1)
             let restored = try await SessionController.restore(id: session.session.id, store: store)

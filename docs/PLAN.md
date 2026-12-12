@@ -236,8 +236,9 @@ Progress:
   #60 supplies the receiver's parent. #318 implements communication between sessions. Automatic send errors
   share an append with the pause. Tests cover a rejected setting, repeated failure on Resume, disk failure,
   clearing the restored reason on resume, and Stop or close before a user or session prompt reaches the agent.
-  A private app build ran MockAgent with a temporary home and
-  a nonactivating window in light and dark. In-process submissions and view captures checked Send with only a
+  Tests also cover a form arriving during the initial write, a failed retry with a form open and close during
+  injection preparation. A private app build ran MockAgent with a temporary home and a nonactivating window
+  in light and dark. In-process submissions and view captures checked Send with only a
   held result, the user's turn before that result, Queue with a waiting draft, and the refusal banner after
   a relaunch and Continue. Resume sent the waiting message and cleared the banner. No global input, keyboard
   shortcuts, VoiceOver or system prompts were tested.

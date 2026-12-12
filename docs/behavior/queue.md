@@ -28,7 +28,8 @@ The composer itself is described in [composer.md](composer.md).
   are applied first.
 - A message from another session can interrupt a running turn only if it comes from the receiver's parent,
   the user did not start the turn and no permission request or input form is waiting. Otherwise the message
-  queues. A paused queue holds these messages even if it was empty.
+  queues. A form that arrives while the incoming message is being saved stays open. The message waits for
+  the user to answer. A paused queue holds these messages even if it was empty.
 
 ## Send options and steering
 

@@ -1032,7 +1032,10 @@ cleanup). Failed resolution returns a fallback environment and a diagnostic with
 environment values. The CLI passes the resulting environment explicitly to the agent
 and reuses it for terminal authentication; constructing `AgentProcess` does not implicitly run a shell.
 A complete, valid snapshot and successful shell exit suffice even when a descendant retains stdout;
-the resolver still cleans up the remaining process group.
+the resolver still cleans up the remaining process group. Without a valid snapshot, a descendant holding
+stdout open can keep the capture waiting until timeout even after the shell exits. The internal
+`CommandOutput.TimeoutCheck` receives the deadline and whether the leader has been reaped. The app checks
+the deadline. The cleanup test can expire the capture as soon as the leader has been reaped (#428).
 
 `NodeRuntime` discovers executable Node/npm from absolute entries in that environment's PATH. It probes
 Node in the user's home directory and resolves the actual executable using

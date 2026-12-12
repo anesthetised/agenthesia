@@ -709,7 +709,9 @@ extension LiveTranscriptTests {
         let source = LiveTranscriptSource()
         source.state = recorded.state
         source.revision += 1
-        let controller = TranscriptTableController()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let controller = TranscriptTableController(rowCopyPasteboard: pasteboard)
         let window = host(controller, width: width)
         defer { window.close() }
         controller.update(source)
@@ -753,7 +755,7 @@ extension LiveTranscriptTests {
         // The custom action copies the row's Markdown.
         let action = try #require(row.accessibilityCustomActions()?.first)
         #expect(action.handler?() == true)
-        #expect(NSPasteboard.general.string(forType: .string) == "hello")
+        #expect(pasteboard.string(forType: .string) == "hello")
     }
 }
 
@@ -1737,7 +1739,9 @@ extension LiveTranscriptTests {
         try await recorded.apply(.agentMessageChunk(.init(content: .init(text: "Answer"))))
         let source = LiveTranscriptSource()
         publish(recorded, to: source)
-        let controller = TranscriptTableController()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let controller = TranscriptTableController(rowCopyPasteboard: pasteboard)
         let window = host(controller)
         defer { window.close() }
         controller.update(source)
@@ -1751,7 +1755,7 @@ extension LiveTranscriptTests {
         let row = try #require(controller.table.view(atColumn: 0, row: 1, makeIfNecessary: true))
         let action = try #require(row.accessibilityCustomActions()?.first)
         #expect(action.handler?() == true)
-        #expect(NSPasteboard.general.string(forType: .string) == both)
+        #expect(pasteboard.string(forType: .string) == both)
 
         // Find steps to the second thought: the row that holds it expands and is selected.
         let revealed = try #require(source.reveal(item: 2))

@@ -130,6 +130,8 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     @ObservationIgnored private var injectionTask: Task<Bool, any Error>?
     @ObservationIgnored private var stopGeneration = 0
     @ObservationIgnored private var promptStarted = false
+    // An injection may be acknowledged after the turn's prompt was rejected and paused the queue.
+    @ObservationIgnored private var promptRejected = false
     @ObservationIgnored private var recording = false
     @ObservationIgnored private var startupUpdates: [(ACP.SessionID, ACP.SessionUpdate, Data)] = []
     @ObservationIgnored private var startupBytes = 0
@@ -512,7 +514,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                             turnID: turnID,
                             startsTurn: false,
                             removingQueued: true,
-                            resumeEmptyQueue: self.stopGeneration == generation
+                            resumeEmptyQueue: self.stopGeneration == generation && !self.promptRejected
                         )
                     }.value
                     return true
@@ -787,12 +789,12 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         unsentPrompts: [QueuedPrompt]
     ) async throws {
         var admitted = false
-        var promptRejected = false
         defer {
             turnID = nil
             turnTask = nil
             stopTask = nil
             promptStarted = false
+            promptRejected = false
             // The agent ended the turn without waiting for an answer.
             cancelPermissions()
             cancelInputs()

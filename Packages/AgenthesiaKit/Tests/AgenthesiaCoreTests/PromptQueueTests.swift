@@ -731,6 +731,42 @@ private actor QueueGate {
         await session.close()
     }
 
+    @Test(arguments: [false, true])
+    func acknowledgingAnInjectionPreservesAPromptRejection(rejectBeforeAcknowledgement: Bool) async throws {
+        let (session, connection, store, directory) = try await live(strategy: .inject)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await session.submit([.init(text: "working")])
+        await connection.waitForPrompts(1)
+        try await session.submit([.init(text: "queued")])
+
+        let injection = QueueGate()
+        await connection.suspendInjection(on: injection)
+        let sending = Task { try await session.submit([], intent: .allNow) }
+        await injection.waitUntilEntered()
+        let gate = QueueGate()
+        let barrier = session.log.run { await gate.suspend() }
+        await gate.waitUntilEntered()
+        if rejectBeforeAcknowledgement {
+            await connection.rejectTurn()
+            try await waitUntil { session.queuePaused }
+            await injection.open()
+        } else {
+            await injection.open()
+            try await waitUntil { session.log.tail != barrier }
+            await connection.rejectTurn()
+            try await waitUntil { session.queuePaused }
+        }
+        await gate.open()
+        try await sending.value
+        try await waitUntil { session.status == .idle }
+
+        #expect(await connection.injections == [[.init(text: "queued")]])
+        #expect(session.queuedPrompts.isEmpty && session.queuePaused)
+        let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.queuedPrompts.isEmpty && restored.queuePaused)
+        await session.close()
+    }
+
     @Test func concurrentQueueChangesAndDeletionDoNotLoseMessages() async throws {
         let (session, connection, store, directory) = try await live()
         defer { try? FileManager.default.removeItem(at: directory) }

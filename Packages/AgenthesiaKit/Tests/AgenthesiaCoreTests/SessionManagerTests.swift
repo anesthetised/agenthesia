@@ -24,6 +24,50 @@ import Testing
         return AgentInstallRecord(name: "Mock", executable: binary.path, arguments: arguments)
     }
 
+    @Test func routesEachTurnOnceIncludingStopAndClose() async throws {
+        let (directory, manager) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (stream, continuation) = AsyncStream<TurnEnd>.makeStream()
+        var ends = stream.makeAsyncIterator()
+        manager.onTurnEnded = { continuation.yield($0) }
+        let owner = manager.start(directory: directory, agent: try mock(), initialPrompt: .init(text: "first"))
+        await owner.startup?.value
+        let controller = try #require(owner.controller)
+        #expect(owner.state == .connected)
+        let first = try #require(await ends.next(isolation: #isolation))
+        #expect(first.sessionID == controller.session.id)
+        #expect(first.turnID == controller.transcript.items.first?.message?.turnID)
+        #expect(first.origin == .user && first.reason == .finished(.endTurn))
+        #expect(first.lastAgentMessage == "Echo: first")
+
+        try #require(await owner.submit("fail"))
+        let rejected = try #require(await ends.next(isolation: #isolation))
+        guard case .failed(let message) = rejected.reason else {
+            Issue.record("Expected a prompt rejection")
+            await manager.closeAll()
+            return
+        }
+        #expect(message.contains("failed on purpose"))
+        #expect(rejected.lastAgentMessage == nil && rejected.turnID != first.turnID)
+        #expect(owner.state == .connected)
+
+        try #require(await owner.submit("slow"))
+        let stoppedID = try #require(controller.runningTurnID)
+        await manager.stop(owner)
+        let stopped = try #require(await ends.next(isolation: #isolation))
+        #expect(stopped.turnID == stoppedID && stopped.reason == .finished(.cancelled))
+        #expect(controller.queuePaused && controller.completedTurns == 1)
+
+        try #require(await owner.submit("slow"))
+        let closedID = try #require(controller.runningTurnID)
+        await manager.end(owner)
+        continuation.finish()
+        let closed = try #require(await ends.next(isolation: #isolation))
+        #expect(closed.turnID == closedID && closed.reason == .finished(.cancelled))
+        #expect(await ends.next(isolation: #isolation) == nil)
+        #expect(owner.state == .ended(.closed))
+    }
+
     @Test func runsSeveralSessionsAndEndsThemOneByOne() async throws {
         let (directory, manager) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -56,7 +100,13 @@ import Testing
         let session = try #require(original.controller?.session)
         await original.send("hello")
         #expect(manager.resume(session) === original)
+        let (stream, continuation) = AsyncStream<TurnEnd>.makeStream()
+        manager.onTurnEnded = { continuation.yield($0) }
         await original.send("exit")
+        var ends = stream.makeAsyncIterator()
+        let end = try #require(await ends.next(isolation: #isolation))
+        if case .finished = end.reason { Issue.record("Process exit must fail the running turn") }
+        #expect(end.lastAgentMessage == nil)
         // The failed owner stays listed with its error until it is ended or continued.
         while original.controller?.status != .closed, !Task.isCancelled { await Task.yield() }
         #expect(original.errorMessage != nil && !original.isLive)

@@ -16,7 +16,7 @@ public enum AgentProbe {
         public var errorDescription: String? {
             switch self {
             case .launchFailed(let reason): "The command could not start: \(reason)"
-            case .timedOut(let seconds): "The command did not answer ACP initialize within \(seconds) seconds."
+            case .timedOut(let seconds): AgentLaunch.Timeout(method: "initialize", seconds: seconds).description
             case .closed(let status, let stderr):
                 "The command \(status) without answering ACP initialize.\(stderr.map { " \($0)" } ?? "")"
             case .unsupportedProtocol(let version):
@@ -32,44 +32,24 @@ public enum AgentProbe {
         defer { try? FileManager.default.removeItem(at: directory) }
         var command = command
         command.currentDirectory = directory
-        let process: AgentProcess
-        do {
-            process = try await Task.detached { [command] in try AgentProcess(launching: command) }.value
-        } catch {
+        let agent: AgentLaunch
+        do { agent = try await AgentLaunch(command) } catch {
             throw Failure.launchFailed(error.localizedDescription)
         }
-        let connection = await ACP.V1.AgentConnectionAdapter(transport: process.transport, delegate: Silent())
-        let result: Result<ACP.AgentProfile?, any Error>
+        let result: Result<ACP.AgentProfile, any Error>
         do {
-            result = .success(
-                try await withThrowingTaskGroup(of: ACP.AgentProfile?.self) { group in
-                    group.addTask { try await connection.initialize(client: .init(name: "Agenthesia", version: "0.1")) }
-                    group.addTask {
-                        try await Task.sleep(for: timeout)
-                        return nil
-                    }
-                    defer { group.cancelAll() }
-                    // Closing fails the pending request, so the group does not wait for an agent that never answers.
-                    do {
-                        let first = try await group.next() ?? nil
-                        await connection.close()
-                        return first
-                    } catch {
-                        await connection.close()
-                        throw error
-                    }
-                }
-            )
+            result = .success(try await AgentLaunch.initialize(agent.connection, timeout: timeout))
         } catch {
             result = .failure(error)
         }
-        let status = await process.terminate(gracePeriod: .seconds(1))
+        await agent.connection.close()
+        let status = await agent.process.terminate(gracePeriod: .seconds(1))
         switch result {
-        case .success(let profile?): return profile
-        case .success(nil): throw Failure.timedOut(seconds: Int(timeout.components.seconds))
+        case .success(let profile): return profile
+        case .failure(let error as AgentLaunch.Timeout): throw Failure.timedOut(seconds: error.seconds)
         case .failure(let error as CancellationError): throw error
         case .failure(let error as ConnectionError) where error == .closed:
-            let lastLine = await process.stderrLog.split(whereSeparator: \.isNewline).last.map {
+            let lastLine = await agent.process.stderrLog.split(whereSeparator: \.isNewline).last.map {
                 String($0.prefix(300))
             }
             throw Failure.closed(status, stderr: lastLine)
@@ -78,15 +58,5 @@ public enum AgentProbe {
         case .failure(let error as RPCError): throw Failure.notACP("\(error.message) (\(error.code))")
         case .failure(let error): throw Failure.notACP(error.localizedDescription)
         }
-    }
-
-    /// A probe opens no session, so nothing arrives for one.
-    private struct Silent: ACP.AgentConnectionDelegate {
-        func sessionUpdate(_ update: ACP.SessionUpdate, in sessionId: ACP.SessionID) async {}
-        func requestPermission(
-            for toolCall: ACP.ToolCallUpdate,
-            options: [ACP.PermissionOption],
-            in sessionId: ACP.SessionID
-        ) async -> ACP.PermissionOutcome { .cancelled }
     }
 }

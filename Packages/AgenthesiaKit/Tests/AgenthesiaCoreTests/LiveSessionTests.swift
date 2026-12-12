@@ -173,6 +173,7 @@ import Testing
         )
         #expect(owner.errorMessage != nil)
         #expect(!owner.isStarting)
+        #expect(owner.state == .ended(.failed))
         #expect(owner.signIn == nil)
         await owner.close()
         #expect(try await library.history().isEmpty)
@@ -330,8 +331,10 @@ extension LiveSessionTests {
                 #expect(kill(pid, SIGTERM) == 0)
                 while controller.status != .closed, !Task.isCancelled { await Task.yield() }
                 #expect(owner.errorMessage != nil)
+                #expect(owner.state == .ended(.agentExited))
             }
             await owner.close()
+            #expect(owner.state == .ended(terminateExternally ? .agentExited : .closed))
             #expect(kill(pid, 0) == -1)
             #expect(errno == ESRCH)
         }

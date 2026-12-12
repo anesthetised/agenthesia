@@ -49,6 +49,8 @@ public final class SessionManager {
     @ObservationIgnored public var mcp: MCPEndpoint?
     /// The tools of the agenthesia server, made for each connection's caller (ADR-0049).
     @ObservationIgnored public var mcpTools: [MCPToolFactory] = []
+    // Test seam observing `turnEnded`.
+    @ObservationIgnored var onTurnEnded: ((TurnEnd) -> Void)?
     private let worktreesRoot: URL
     let scratchRoot: URL
     /// The root of the project that sessions without a project belong to (ADR-0048), for `ProjectRecord.isScratch`.
@@ -115,6 +117,18 @@ public final class SessionManager {
     /// Records the session a window shows in the key window of the active app, or `nil` once it does not.
     public func setShown(_ sessionID: UUID?, in window: AnyObject) {
         shown[ObjectIdentifier(window)] = sessionID
+    }
+
+    /// Stops the session's running turn and pauses its queue (ADR-0021). Stop goes through the manager, so that it can
+    /// reach the session's children (#317).
+    public func stop(_ owner: LiveSession) async {
+        await owner.stop()
+    }
+
+    /// Every live session reports here once for every turn, right after the turn's end is recorded (#356); delegation
+    /// delivers results from here (#317).
+    func turnEnded(_ end: TurnEnd) {
+        onTurnEnded?(end)
     }
 
     /// Closes the owner and removes it; its session remains in saved history.
@@ -427,6 +441,7 @@ public final class SessionManager {
         owner.mcp = mcp
         owner.originLabel = { [weak self] in self?.originLabel($0) ?? $0.label(title: nil, agent: nil) }
         owner.sessionLog = { [weak self] in try await self?.log(for: $0) }
+        owner.turnEnded = { [weak self] in self?.turnEnded($0) }
         owners.append(owner)
         owner.begin(launch, after: previous, initialPrompt: initialPrompt)
         return owner

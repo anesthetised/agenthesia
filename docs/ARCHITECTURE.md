@@ -59,6 +59,18 @@ leaves no worktree behind), prepares the workspace, creates metadata, and starts
 the ACP v1 adapter with filesystem access, form elicitation and terminal auth enabled; the `terminal`
 capability remains disabled.
 
+`LiveSession.state` goes from idle through startup, optional sign-in and connection to a single end (#356).
+`isStarting` tracks the launch task through the first submission. `didEnd` records the first reason (explicit close,
+failure or process exit), revokes the token and shares cleanup among concurrent callers. Close also waits for startup
+and the exit observer. A failed owner retains its error until dismissed or replaced by Continue.
+
+`AgentLaunch` starts the process and adapter for a live session, Settings sign-in or a probe. The owner keeps both
+before calling its bounded `initialize`, so closing can interrupt the request. The controller also bounds
+`session/new`. Each call gets 20 seconds, including a retry after sign-in
+([ADR-0051](adr/0051-turns-between-sessions.md), [startup behavior](behavior/session-start.md)).
+A timeout closes the connection to unblock the request. Interactive authentication, `session/load` and
+`session/resume` have no such deadline.
+
 Sign-in follows [ADR-0033](adr/0033-agent-sign-in.md). When `session/new`, `session/load` or
 `session/resume` answers `-32000`, `SessionController` returns to `ready` without writing anything,
 keeping the connection and profile, and throws `authenticationRequired`. `LiveSession` then publishes
@@ -641,15 +653,15 @@ when `serve` returns; any other hello closes it.
 `LiveSession` copies it, and when it has its `SessionController` (a new session, or a saved one for Continue) and before
 the agent is asked for anything, it issues a token for the session and sets `controller.mcpServers` to the stdio server
 `agenthesia` with `AGENTHESIA_MCP_SOCKET` and `AGENTHESIA_MCP_TOKEN` in its `env`. The controller sends it in
-`session/new`, `session/load` and `session/resume`. The token is revoked when the owner stops its agent for good
-(`cleanup`, on close, failure or the agent's exit); Continue is a new owner and so a new token. The socket's `serve`
+`session/new`, `session/load` and `session/resume`. `LiveSession.didEnd` revokes the token before awaiting cleanup.
+A sign-in reconnect keeps the token. Continue gets a new owner and token. The socket's `serve`
 calls `SessionManager.serveMCP(session:over:)`, which starts a `Connection` on the transport with `MCP.server` and the
 tools made for that connection's `MCPCaller` by `SessionManager.mcpTools` (empty until the tools of M13 land); a token
 may open several connections, one per Codex subagent.
 
 **The running-turn gate.** A tool that starts work wraps itself with `MCPCaller.requiringTurn(_:)`: while the caller's
-controller is not `.running` (no turn, or stopping), the call returns an `isError` result saying that the tool works
-only during a turn, instead of running. Reading tools do not wrap themselves and work whenever the session is live.
+controller has no `runningTurnID` (idle, stopping or already ended), the call returns an `isError` result saying
+that the tool works only during a turn. Reading tools do not wrap themselves and work whenever the session is live.
 `MCP.ServedTool.gated(by:)` is the mechanism, so the `MCP` module still knows nothing about sessions. The socket's own
 checks on every call (a revoked token, closing connections) are #360.
 
@@ -1234,6 +1246,11 @@ agent process ──stdout──▶ JSONRPC.Connection ──▶ ACP v1 adapter 
    and reduction before the connection dispatches the next message. A permission resolution is enqueued synchronously,
    so close, which awaits the tail, drains it with the other writes. Appends reach `Persistence` in ACP arrival order
    because the controller awaits them in that order; the store only guarantees distinct sequences.
+   Once `performTurn` has recorded `finished` or `failed`, it clears the running turn id and reports a `TurnEnd` to
+   `SessionManager.turnEnded` on the main actor, before waiting for a delayed cancel or draining the queue. It carries
+   the session and turn ids, first prompt's origin, stop reason or error, and the last assistant message of that turn.
+   Even a cancelled turn reports once. A failure that prevents the terminal write reports the error in memory.
+   The sidebar's `completedTurns` still excludes cancellations and failures.
 3. *The queue coordinator.* Prompt-queue operations (`submit`, resume, send-now, edits, drain) run through
    `SessionController.coordinateQueue`, which chains them one at a time on a second task (`queueTask`). Before building a queue snapshot it waits for the session's log to
    settle (`SessionLog.settled`), so writes reserved before it, lifecycle writes and other writers' included, are in
@@ -1248,7 +1265,8 @@ agent process ──stdout──▶ JSONRPC.Connection ──▶ ACP v1 adapter 
    `configError` (cleared when the queue resumes) and fails a prompt sent now with `SessionError.configRefused`, which
    `LiveSession.submit` does not show as a second error. `modeChangedDuringTurn` marks a mode confirmed while the turn
    runs, for the composer's note.
-4. *Stop generations.* `stop()` increments `stopGeneration` and reserves `stopping` synchronously, so turn completion
+4. *Stop generations.* The window routes Stop through `SessionManager.stop` to the selected owner (#356).
+   `SessionController.stop()` increments `stopGeneration` and reserves `stopping` synchronously, so turn completion
    cannot slip an automatic drain past it. A public queue operation captures the generation at entry and checks it
    again inside the coordinator: an earlier send-now or resume that waited behind an edit cannot supersede a later Stop.
    A pending interrupt is superseded by a manual Stop, which never causes an automatic drain.

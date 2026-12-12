@@ -84,13 +84,15 @@ import Testing
             await owner.startup?.value
             return owner
         }
-    }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(20)
-        while !condition() {
-            try #require(ContinuousClock.now < deadline, "Timed out")
-            try await Task.sleep(for: .milliseconds(10))
+        /// Sends `text` and returns the reply as the manager receives it.
+        @MainActor func ask(_ owner: LiveSession, _ text: String) async throws -> String {
+            let (stream, continuation) = AsyncStream<TurnEnd>.makeStream()
+            manager.onTurnEnded = { continuation.yield($0) }
+            defer { manager.onTurnEnded = nil }
+            try #require(await owner.submit(text))
+            var ends = stream.makeAsyncIterator()
+            return try #require(await ends.next(isolation: #isolation)?.lastAgentMessage)
         }
     }
 
@@ -106,19 +108,6 @@ import Testing
         return try #require(server.env.first { $0.name == "AGENTHESIA_MCP_TOKEN" }).value
     }
 
-    /// Sends `text` and returns the agent's answer once the turn has ended.
-    private func ask(_ owner: LiveSession, _ text: String) async throws -> String {
-        let controller = try #require(owner.controller)
-        try await waitUntil { controller.status == .idle }
-        let before = controller.transcript.items.count
-        #expect(await owner.submit(text))
-        try await waitUntil {
-            controller.status == .idle && controller.transcript.items.count > before
-                && controller.transcript.items.last?.message?.role == .assistant
-        }
-        return try #require(controller.transcript.items.last?.message?.text)
-    }
-
     @Test func aNewSessionPassesTheServerAndItsAgentCallsToolsThroughTheHelper() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -127,13 +116,27 @@ import Testing
         let token = try token(of: owner)
         #expect(fixture.manager.mcpTokens.session(for: token) == owner.sessionID)
 
-        let answer = try await ask(owner, "mcp peek {}")
+        let answer = try await fixture.ask(owner, "mcp peek {}")
         #expect(answer.hasPrefix("mcp peek: peeked"))
-        let unknown = try await ask(owner, "mcp nothing {}")
+        let unknown = try await fixture.ask(owner, "mcp nothing {}")
         #expect(unknown.hasPrefix("mcp: no server offers nothing"))
-        let invalid = try await ask(owner, "mcp peek {nope")
+        let invalid = try await fixture.ask(owner, "mcp peek {nope")
         #expect(invalid.hasPrefix("mcp peek: the arguments are not JSON"))
         await fixture.manager.end(owner)
+    }
+
+    @Test func aFailedWriteEndsTheOwnerAndRevokesItsToken() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let owner = try await fixture.start()
+        let controller = try #require(owner.controller)
+        let token = try token(of: owner)
+        controller.appendEvents = { _, _ in throw CocoaError(.fileWriteOutOfSpace) }
+        await owner.send("hello")
+        #expect(owner.state == .ended(.failed))
+        #expect(fixture.manager.mcpTokens.session(for: token) == nil)
+        await fixture.manager.end(owner)
+        #expect(owner.state == .ended(.failed))
     }
 
     @Test func aToolThatStartsWorkRunsInsideATurnAndIsRefusedOutsideOne() async throws {
@@ -142,11 +145,11 @@ import Testing
         let owner = try await fixture.start()
         let id = try #require(owner.sessionID)
 
-        let answer = try await ask(owner, #"mcp start_work {"what":"the build"}"#)
+        let answer = try await fixture.ask(owner, #"mcp start_work {"what":"the build"}"#)
         #expect(answer.hasPrefix("mcp start_work: started the build for \(id)"))
 
         // The same session, with no turn in progress, over a connection of its own.
-        try await waitUntil { owner.controller?.status == .idle }
+        #expect(owner.controller?.status == .idle)
         let (serverSide, clientSide) = InMemoryTransport.pair()
         let serving = Task { await fixture.manager.serveMCP(session: id, over: serverSide) }
         let client = Connection(transport: clientSide)
@@ -187,7 +190,7 @@ import Testing
         let first = try await fixture.start(arguments)
         let firstToken = try token(of: first)
         let record = try #require(first.controller).session
-        #expect(try await ask(first, "mcp peek {}").hasPrefix("mcp peek: peeked"))
+        #expect(try await fixture.ask(first, "mcp peek {}").hasPrefix("mcp peek: peeked"))
 
         await fixture.manager.end(first)
         // The token dies with the session's agent.
@@ -198,8 +201,9 @@ import Testing
         #expect(second.errorMessage == nil)
         let secondToken = try token(of: second)
         #expect(secondToken != firstToken)
+        await first.close()
         #expect(fixture.manager.mcpTokens.session(for: secondToken) == record.id)
-        #expect(try await ask(second, "mcp peek {}").hasPrefix("mcp peek: peeked"))
+        #expect(try await fixture.ask(second, "mcp peek {}").hasPrefix("mcp peek: peeked"))
         await fixture.manager.end(second)
     }
 
@@ -209,7 +213,7 @@ import Testing
         fixture.manager.mcp = nil
         let owner = try await fixture.start()
         #expect(owner.controller?.mcpServers.isEmpty == true)
-        #expect(try await ask(owner, "mcp peek {}").hasPrefix("mcp: no stdio MCP server was given"))
+        #expect(try await fixture.ask(owner, "mcp peek {}").hasPrefix("mcp: no stdio MCP server was given"))
         await fixture.manager.end(owner)
     }
 }

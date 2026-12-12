@@ -173,6 +173,11 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
   draft with the message and its attachments, and the error in a red banner above the card (none for a
   cancellation). The banner offers `Manage Agents…` for a missing executable or agent version, and `Details` with the
   raw text when it shortens the error. The error clears on Send or when the project or agent changes.
+- Each `initialize` and `session/new` request has 20 seconds to get a reply, including a new request after sign-in.
+  On timeout the draft returns with `The command did not answer ACP <method> within 20 seconds.`
+  Interactive sign-in has no deadline. Continue applies the same limit to `initialize` and leaves the saved
+  session readable on failure. Loading or resuming its history has no deadline
+  ([ADR-0051](../adr/0051-turns-between-sessions.md)).
 - A start that never reached a history record leaves nothing behind: its worktree and branch are removed unless they
   hold work, the folder of a session without a project is removed while it is empty, and the sidebar does not list
   it ([ADR-0033's amendment](../adr/0033-agent-sign-in.md)).
@@ -189,6 +194,8 @@ Continuing a saved session (Continue, ⇧⌘C) does not go through the draft; se
 [ADR-0017](../adr/0017-continue-saved-sessions.md).
 
 ## Changes
+
+- 2026-12-12, #356. A startup timeout returns the draft and names the unanswered request and its time limit.
 
 - 2026-11-20, #353: the sign-in button reads `Cancel Startup` instead of `End Session`, which Settle Session replaces ([ADR-0050](../adr/0050-settled-is-the-users-decision.md)).
 - 2026-11-09, #227: blank and restored windows keep the draft; the session board shows on ⌘0, the Overview row and

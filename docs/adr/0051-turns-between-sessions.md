@@ -123,7 +123,10 @@ cost (#365).
   database already holds every session's log, and one writer per session (#355) makes the append safe while either is
   loaded. A launch reconciles a child that ended with no outcome in its parent.
 - **A start timeout.** A child that does not answer `initialize` or `session/new` within 20 s, or that asks to sign in,
-  fails its task instead of leaving the parent waiting.
+  fails its task instead of leaving the parent waiting. The owner clarified the deadline on 2026-12-12 (#356).
+  Each call has its own 20 s, also for sessions the user starts and for a retry after sign-in. Continue bounds
+  `initialize` in the same way. Interactive sign-in and history replay (`session/load`, `session/resume`) remain
+  unbounded. A user-started session can ask for sign-in and returns the draft on timeout.
 - **Across restarts** ADR-0049 holds, and its `interrupted` outcome is now delivered. A parent that is not live finds
   its deliveries in its queue on Continue, paused like every retained entry (ADR-0029).
 - `delegate`'s `wait` also returns when the child asks the user for something, and ends when the caller's turn is

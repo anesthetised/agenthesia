@@ -111,9 +111,12 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     @ObservationIgnored public var onConfigOptions: (([ACP.ConfigOption]) -> Void)?
     /// Passed to the agent in `session/new`, `session/load` and `session/resume`: the agenthesia server (ADR-0049).
     @ObservationIgnored public var mcpServers: [ACP.MCPServer] = []
+    /// Receives the end of every turn this controller starts, right after it is recorded (#356).
+    @ObservationIgnored var onTurnEnded: ((TurnEnd) -> Void)?
 
     func fileDidChange() { fileRevision &+= 1 }
 
+    @ObservationIgnored var startupTimeout = AgentLaunch.timeout
     private var failure: (any Error)?
     @ObservationIgnored private let store: PersistenceStore
     /// The session's append chain, shared with the other writers of its log (#355).
@@ -125,6 +128,8 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     @ObservationIgnored private var turnTask: Task<Void, any Error>?
     @ObservationIgnored private var stopTask: Task<Void, any Error>?
     @ObservationIgnored private var turnID: UUID?
+    /// Tools that start work need a running turn, never one being stopped or already committed.
+    var runningTurnID: UUID? { status == .running ? turnID : nil }
     @ObservationIgnored private var queueTask: Task<Void, any Error>?
     @ObservationIgnored private var steering = false
     @ObservationIgnored private var injectionTask: Task<Bool, any Error>?
@@ -208,7 +213,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             if let connection, let client {
                 self.connection = connection
                 profile = nil
-                let profile = try await connection.initialize(client: client)
+                let profile = try await AgentLaunch.initialize(connection, client: client, timeout: startupTimeout)
                 guard status == .starting else { throw SessionError.invalidState }
                 self.profile = profile
                 guard additionalDirectories.isEmpty || profile.acceptsAdditionalDirectories else {
@@ -237,11 +242,14 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     }
 
     private func createRemote(connection: any ACP.AgentConnection, profile: ACP.AgentProfile) async throws {
-        let remote = try await connection.newSession(
-            cwd: session.workingDirectory,
-            additionalDirectories: additionalDirectories,
-            mcpServers: mcpServers
-        )
+        let remote = try await AgentLaunch.request("session/new", on: connection, timeout: startupTimeout) {
+            [cwd = session.workingDirectory, additionalDirectories, mcpServers] in
+            try await connection.newSession(
+                cwd: cwd,
+                additionalDirectories: additionalDirectories,
+                mcpServers: mcpServers
+            )
+        }
         guard status == .starting else { throw SessionError.invalidState }
         let options = try await applyHints(to: remote.configOptions, in: remote.sessionId, connection: connection)
         session.agentSessionID = remote.sessionId
@@ -769,8 +777,22 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     ) async throws {
         var admitted = false
         var promptRejected = false
-        defer {
+        // Clear the gate as soon as the terminal event commits, even if a cancel has yet to settle.
+        func report(_ reason: TurnEnd.Reason) {
             turnID = nil
+            onTurnEnded?(
+                TurnEnd(
+                    sessionID: session.id,
+                    turnID: id,
+                    origin: unsentPrompts.first?.origin ?? .user,
+                    reason: reason,
+                    lastAgentMessage: reduced.lastAgentMessage(in: id)
+                )
+            )
+        }
+        defer {
+            // A storage or session failure can prevent even the terminal write.
+            if turnID != nil { report(.failed(errorMessage ?? "Could not record the turn.")) }
             turnTask = nil
             stopTask = nil
             promptStarted = false
@@ -818,6 +840,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                 events.append(try SessionEvent.queuePaused(true).storedEvent())
             }
             try await record(events)
+            report(.finished(reason))
             // A delayed cancel must reach the connection before a subsequent prompt is allowed.
             try await stopTask?.value
             if reason != .cancelled {
@@ -827,6 +850,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             if status == .running || status == .stopping { status = .idle }
         } catch {
             promptStarted = false
+            guard turnID != nil else { throw await fail(error) }
             if promptRejected, status == .running || status == .stopping {
                 queuePaused = true
                 cancelPermissions()
@@ -836,6 +860,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                         try SessionEvent.queuePaused(true).storedEvent(),
                         try SessionEvent.failed(id: id, message: String(describing: error)).storedEvent(),
                     ])
+                    report(.failed(String(describing: error)))
                     do { _ = try await injectionTask?.value } catch {
                         if !(error is CancellationError && status == .stopping) { throw error }
                     }
@@ -844,8 +869,8 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                 } catch { throw await fail(error) }
                 if status == .running || status == .stopping {
                     status = .idle
-                    throw error
                 }
+                throw error
             }
             if status == .closed, failure == nil {
                 // Deliberate close is a cancellation, not an agent failure.
@@ -854,13 +879,15 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                     events.append(try SessionEvent.promptsNotSent(turnID: id, prompts: unsentPrompts).storedEvent())
                 }
                 try await record(events)
+                report(.finished(.cancelled))
                 throw CancellationError()
             }
             if status != .failed {
-                try? await record([
+                try await record([
                     try SessionEvent.queuePaused(true).storedEvent(),
                     try SessionEvent.failed(id: id, message: String(describing: error)).storedEvent(),
                 ])
+                report(.failed(String(describing: error)))
             }
             throw await fail(error)
         }
@@ -898,6 +925,13 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         }
         stopTask = task
         try await task.value
+    }
+
+    /// If process exit wins the race with EOF, let the prompt fail before close could count it as a user cancellation.
+    func agentExited() async {
+        guard let turnTask else { return }
+        await connection?.close()
+        _ = await turnTask.result
     }
 
     public func close() async {

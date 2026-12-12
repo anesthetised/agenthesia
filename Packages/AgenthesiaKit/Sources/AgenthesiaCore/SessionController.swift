@@ -135,6 +135,8 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     @ObservationIgnored private var injectionTask: Task<Bool, any Error>?
     @ObservationIgnored private var stopGeneration = 0
     @ObservationIgnored private var promptStarted = false
+    // An injection may be acknowledged after the turn's prompt was rejected and paused the queue.
+    @ObservationIgnored private var promptRejected = false
     @ObservationIgnored private var recording = false
     @ObservationIgnored private var startupUpdates: [(ACP.SessionID, ACP.SessionUpdate, Data)] = []
     @ObservationIgnored private var startupBytes = 0
@@ -486,16 +488,15 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         let generation = stopGeneration
         if intent != .allNow { try Self.validate(content) }
         try await coordinateQueue {
+            await self.log.settled()
             guard [.idle, .running, .stopping].contains(self.status) else { throw SessionError.invalidState }
             if intent != .whenReady, self.stopGeneration != generation { throw SessionError.invalidState }
             if intent == .whenReady {
                 let prompt = QueuedPrompt(content: content)
-                if self.status == .idle, self.reduced.queuedPrompts.isEmpty {
+                if self.status == .idle, self.reduced.queuedPrompts.isEmpty, self.stopGeneration == generation {
                     try await self.dispatch([prompt], removingQueued: false)
                 } else {
-                    try await self.record([
-                        try SessionEvent.queueChanged(self.reduced.queuedPrompts + [prompt]).storedEvent()
-                    ])
+                    try await self.record([SessionEvent.queueAppended(prompt)])
                     self.publishTranscript()
                 }
                 return
@@ -515,15 +516,15 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                     guard self.stopGeneration == generation, self.status == .running else { throw CancellationError() }
                     guard self.turnID == turnID, self.promptStarted else { return false }
                     try await connection.inject(prompts.flatMap { $0.origin.wrapped($0.content) }, in: agentID)
-                    try await self.record(
-                        self.promptEvents(
+                    try await self.enqueue {
+                        try self.promptEvents(
                             prompts,
                             turnID: turnID,
                             startsTurn: false,
                             removingQueued: true,
-                            resumeEmptyQueue: self.stopGeneration == generation
+                            resumeEmptyQueue: self.stopGeneration == generation && !self.promptRejected
                         )
-                    )
+                    }.value
                     return true
                 }
                 self.injectionTask = task
@@ -607,9 +608,18 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     private func changeQueue(_ change: @escaping @MainActor (inout [QueuedPrompt]) throws -> Void) async throws {
         try await coordinateQueue {
             guard [.idle, .running, .stopping].contains(self.status) else { throw SessionError.invalidState }
-            var prompts = self.reduced.queuedPrompts
-            try change(&prompts)
-            try await self.record([try SessionEvent.queueChanged(prompts).storedEvent()])
+            var rejection: (any Error)?
+            let write = self.enqueue {
+                var prompts = self.reduced.queuedPrompts
+                do { try change(&prompts) } catch {
+                    // A stale edit or an invalid draft must not fail the write chain.
+                    rejection = error
+                    return []
+                }
+                return [try SessionEvent.queueChanged(prompts).storedEvent()]
+            }
+            do { try await write.value } catch { throw await self.fail(error) }
+            if let rejection { throw rejection }
             self.publishTranscript()
         }
     }
@@ -618,9 +628,6 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         let previous = queueTask
         let task = Task {
             _ = await previous?.result
-            // Lifecycle writes, and other writers of the log, can arrive outside the queue coordinator; do not build a
-            // stale queue snapshot.
-            await self.log.settled()
             try await self.tail?.value
             try await operation()
         }
@@ -633,7 +640,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         turnID: UUID,
         startsTurn: Bool,
         removingQueued: Bool,
-        resumeEmptyQueue: Bool = true
+        resumeEmptyQueue: Bool
     ) throws -> [NewEvent] {
         var events: [NewEvent] = []
         let ids = Set(prompts.map(\.id))
@@ -662,19 +669,26 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     }
 
     private func dispatch(_ prompts: [QueuedPrompt], removingQueued: Bool) async throws {
+        let generation = stopGeneration
         try await applyPendingConfig()
         // A new turn never overtakes a change in flight (ADR-0019), also a mode change made during the last turn.
         while let task = configTask { _ = await task.result }
-        guard status == .idle, !isMerging, !isChangingConfig, let connection, let agentID = session.agentSessionID
-        else {
-            throw SessionError.invalidState
-        }
+        guard status == .idle, !isMerging, !isChangingConfig, stopGeneration == generation,
+            let connection, let agentID = session.agentSessionID
+        else { throw SessionError.invalidState }
         let id = UUID()
-        let events = try promptEvents(prompts, turnID: id, startsTurn: true, removingQueued: removingQueued)
         let (_, committed) = startTurn(
             id: id,
             content: prompts.flatMap { $0.origin.wrapped($0.content) },
-            events: events,
+            events: {
+                try self.promptEvents(
+                    prompts,
+                    turnID: id,
+                    startsTurn: true,
+                    removingQueued: removingQueued,
+                    resumeEmptyQueue: self.stopGeneration == generation
+                )
+            },
             connection: connection,
             agentID: agentID,
             unsentPrompts: prompts
@@ -708,6 +722,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         // A config change can enter while idle, or a mode change during the turn, before a scheduled drain acquires the
         // queue coordinator. Wait for its confirmation rather than rejecting the drain and stranding an unpaused queue.
         while let task = configTask { _ = await task.result }
+        await log.settled()
         guard status == .idle, !isMerging, !queuePaused, !steering, queueEdits == 0, !reduced.queuedPrompts.isEmpty
         else { return }
         try await dispatch(reduced.queuedPrompts, removingQueued: true)
@@ -733,7 +748,13 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         try Self.validate(content)
         let id = UUID()
         let event = try SessionEvent.prompt(id: id, content: content).storedEvent()
-        let (task, _) = startTurn(id: id, content: content, events: [event], connection: connection, agentID: agentID)
+        let (task, _) = startTurn(
+            id: id,
+            content: content,
+            events: { [event] },
+            connection: connection,
+            agentID: agentID
+        )
         try await task.value
     }
 
@@ -745,7 +766,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     private func startTurn(
         id: UUID,
         content: [ACP.ContentBlock],
-        events: [NewEvent],
+        events: @escaping @MainActor () throws -> [NewEvent],
         connection: any ACP.AgentConnection,
         agentID: ACP.SessionID,
         unsentPrompts: [QueuedPrompt] = []
@@ -776,7 +797,6 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         unsentPrompts: [QueuedPrompt]
     ) async throws {
         var admitted = false
-        var promptRejected = false
         // Clear the gate as soon as the terminal event commits, even if a cancel has yet to settle.
         func report(_ reason: TurnEnd.Reason) {
             turnID = nil
@@ -796,6 +816,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             turnTask = nil
             stopTask = nil
             promptStarted = false
+            promptRejected = false
             // The agent ended the turn without waiting for an answer.
             cancelPermissions()
             cancelInputs()
@@ -1244,10 +1265,12 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             do { try await previous?.value } catch is WriteRefused where failingTurn != nil {
                 // A refused write changed nothing. Storage and replay errors still stop the chain.
             }
+            // Close ignores other writers' pushes. Refresh before building a snapshot or checking which
+            // turn is active; a terminal write following a connection failure needs the same check.
+            if self.status == .closed || (failingTurn != nil && self.failure != nil) { try await self.load() }
             if let failingTurn {
                 // Only the active turn can still be failed after a connection error. Check for a
                 // broken log or a terminal event another writer already committed before appending.
-                if self.failure != nil { try await self.load() }
                 guard self.turnID == failingTurn, self.reduced.activeTurn == failingTurn else {
                     throw SessionError.invalidState
                 }
@@ -1255,6 +1278,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
                 throw WriteRefused()
             }
             let events = try await build()
+            guard !events.isEmpty else { return }
             let stored: [StoredEvent]
             do {
                 stored = try await append(events, id)

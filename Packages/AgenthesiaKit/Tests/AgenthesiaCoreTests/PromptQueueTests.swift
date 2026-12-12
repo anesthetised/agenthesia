@@ -2,6 +2,7 @@ import ACP
 import Foundation
 import JSONRPC
 import Persistence
+import TestSupport
 import Testing
 
 @testable import AgenthesiaCore
@@ -216,6 +217,12 @@ private actor QueueGate {
         try await session.submit([.init(text: "second")])
         let first = try #require(session.queuedPrompts.first)
         let second = try #require(session.queuedPrompts.last)
+        let events = try await store.events(in: session.session.id)
+        let additions = try events.suffix(2).map {
+            #expect($0.event.kind == SessionEvent.queueAppendedKind)
+            return try JSONDecoder().decode(QueuedPrompt.self, from: $0.event.payload)
+        }
+        #expect(additions == [first, second])
         try await session.updateQueuedPrompt(first.id, text: "edited")
         try await session.moveQueuedPrompt(second.id, to: 0)
         let restored = try await SessionController.restore(id: session.session.id, store: store)
@@ -668,6 +675,151 @@ private actor QueueGate {
         #expect(restored.transcript.unansweredPermissions.isEmpty)
         await session.close()
     }
+
+    @Test func stopHoldsAReturnAlreadyWaitingForTheLog() async throws {
+        let (session, connection, store, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let barrier = QueueGate()
+        _ = session.log.run { await barrier.suspend() }
+        await barrier.waitUntilEntered()
+        var entered = false
+        let submission = Task {
+            entered = true
+            try await session.submit([.init(text: "draft")])
+        }
+        try await waitUntil { entered }
+        let stopping = Task { try await session.stop() }
+        try await waitUntil { session.queuePaused }
+        await barrier.open()
+        try await submission.value
+        try await stopping.value
+        #expect(session.queuePaused && session.status == .idle)
+        #expect(session.queuedPrompts.map(\.text) == ["draft"])
+        #expect(await connection.prompts.isEmpty)
+        let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.transcript == session.transcript)
+        await session.close()
+    }
+
+    @Test(arguments: [false, true]) func aQueueEditUsesTheQueueAtItsReservedStep(closing: Bool) async throws {
+        let (session, _, store, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let draft = QueuedPrompt(content: [.init(text: "draft")])
+        let result = QueuedPrompt(content: [.init(text: "result")], origin: .delivery(taskID: UUID()))
+        try await session.log.append([SessionEvent.queueAppended(draft)]).value
+        let barrier = QueueGate()
+        _ = session.log.run { await barrier.suspend() }
+        let incoming = session.log.append([try SessionEvent.queueAppended(result)])
+        let edit = Task { try await session.updateQueuedPrompt(draft.id, text: "edited") }
+        await barrier.waitUntilEntered()
+        try await waitUntil { session.log.tail != incoming }
+        let close = closing ? Task { await session.close() } : nil
+        if closing { try await waitUntil { session.status == .closed } }
+        await barrier.open()
+        try await edit.value
+        await close?.value
+        var edited = draft
+        edited.content = [.init(text: "edited")]
+        #expect(session.queuedPrompts == [edited, result])
+        let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.queuedPrompts == [edited, result])
+        #expect(restored.transcript == session.transcript)
+        await session.close()
+    }
+
+    /// Hold the old turn's final write (or the injection) to place a barrier before dequeue. A second writer
+    /// reserves its step just before dequeue, or just after it with Stop, while the snapshot still waits.
+    @Test(arguments: [false, true], [false, true])
+    func dequeueKeepsAnEarlierAppendAndRespectsALaterStop(inject: Bool, stop: Bool) async throws {
+        let (session, connection, store, directory) = try await live(strategy: inject ? .inject : .interruptAndSend)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await session.submit([.init(text: "working")])
+        await connection.waitForPrompts(1)
+        try await session.submit([.init(text: "queued")])
+        let queued = try #require(session.queuedPrompts.first)
+        let gate = QueueGate()
+        if inject {
+            await connection.suspendInjection(on: gate)
+        } else {
+            session.appendEvents = { events, id in
+                if events.contains(where: {
+                    if case .finished = try? JSONDecoder().decode(SessionEvent.self, from: $0.payload) { return true }
+                    return false
+                }) {
+                    await gate.suspend()
+                }
+                return try await store.append(events, to: id)
+            }
+        }
+        let sending = Task { try await session.submit([], intent: .allNow) }
+        await gate.waitUntilEntered()
+        session.appendEvents = { try await store.append($0, to: $1) }
+        let barrier = QueueGate()
+        let blocked = session.log.run { await barrier.suspend() }
+        let result = QueuedPrompt(content: [.init(text: "result")], origin: .delivery(taskID: UUID()))
+        let append = try SessionEvent.queueAppended(result)
+        let preceding = stop ? blocked : session.log.append([append])
+        await gate.open()
+        await barrier.waitUntilEntered()
+        try await waitUntil { session.log.tail != preceding }
+        if stop { _ = session.log.append([append]) }
+        let stopping = stop ? Task { try await session.stop() } : nil
+        if stop { try await waitUntil { session.status == .stopping } }
+        await barrier.open()
+        try await sending.value
+        try await stopping?.value
+        if stop { try await waitUntil { session.status == .idle } }
+        #expect(session.queuePaused == stop)
+        #expect(session.queuedPrompts == (stop && !inject ? [queued, result] : [result]))
+        if inject {
+            #expect(await connection.injections == [queued.content])
+        } else if stop {
+            #expect(await connection.prompts.count == 1)
+        } else {
+            await connection.waitForPrompts(2)
+            #expect(await connection.prompts.last == queued.content)
+        }
+        let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.transcript == session.transcript)
+        await session.close()
+    }
+
+    @Test(arguments: [false, true])
+    func acknowledgingAnInjectionPreservesAPromptRejection(rejectBeforeAcknowledgement: Bool) async throws {
+        let (session, connection, store, directory) = try await live(strategy: .inject)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await session.submit([.init(text: "working")])
+        await connection.waitForPrompts(1)
+        try await session.submit([.init(text: "queued")])
+
+        let injection = QueueGate()
+        await connection.suspendInjection(on: injection)
+        let sending = Task { try await session.submit([], intent: .allNow) }
+        await injection.waitUntilEntered()
+        let gate = QueueGate()
+        let barrier = session.log.run { await gate.suspend() }
+        await gate.waitUntilEntered()
+        if rejectBeforeAcknowledgement {
+            await connection.rejectTurn()
+            try await waitUntil { session.queuePaused }
+            await injection.open()
+        } else {
+            await injection.open()
+            try await waitUntil { session.log.tail != barrier }
+            await connection.rejectTurn()
+            try await waitUntil { session.queuePaused }
+        }
+        await gate.open()
+        try await sending.value
+        try await waitUntil { session.status == .idle }
+
+        #expect(await connection.injections == [[.init(text: "queued")]])
+        #expect(session.queuedPrompts.isEmpty && session.queuePaused)
+        let restored = try await SessionController.restore(id: session.session.id, store: store)
+        #expect(restored.queuedPrompts.isEmpty && restored.queuePaused)
+        await session.close()
+    }
+
     @Test func concurrentQueueChangesAndDeletionDoNotLoseMessages() async throws {
         let (session, connection, store, directory) = try await live()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -688,6 +840,9 @@ private actor QueueGate {
         await #expect(throws: SessionController.SessionError.emptyPrompt) {
             try await session.updateQueuedPrompt(session.queuedPrompts[0].id, text: "")
         }
+        // A rejected edit leaves the log writable.
+        try await session.removeQueuedPrompt(session.queuedPrompts[0].id)
+        #expect(session.queuedPrompts.isEmpty)
         await session.close()
     }
 
@@ -757,11 +912,7 @@ private actor QueueGate {
         await connection.waitForPrompts(1)
         let gate = QueueGate()
         session.appendEvents = { events, id in
-            if events.contains(where: {
-                guard let event = try? JSONDecoder().decode(SessionEvent.self, from: $0.payload) else { return false }
-                if case .queueChanged = event { return true }
-                return false
-            }) {
+            if events.contains(where: { $0.kind == SessionEvent.queueAppendedKind }) {
                 await gate.suspend()
             }
             return try await store.append(events, to: id)

@@ -1,8 +1,7 @@
 import AgenthesiaCore
 import SwiftUI
 
-/// The session board (ADR-0046): one card per live session, the list then Working in sidebar order, in a grid that
-/// wraps to the detail column's width. ⌘0 and the sidebar's Overview row show it.
+/// Overview (⌘0) puts decisions first. Working sessions and results fit in compact rows below.
 struct SessionBoard: View {
     let model: SessionWindowModel
     @State private var width: CGFloat = 0
@@ -17,43 +16,89 @@ struct SessionBoard: View {
         max(1, min(maxColumns, Int((width + spacing) / (cardMinWidth + spacing))))
     }
 
-    /// Every live session in sidebar order; the sidebar's search does not filter the board.
-    @MainActor static func cards(_ model: SessionWindowModel) -> [SessionCard.Content] {
-        SessionSidebar(
-            projects: model.projects,
-            history: [],
-            owners: model.sessions.owners,
-            activity: model.lastActivity
-        )
-        .rows.compactMap { row in
-            guard case .live(let owner) = row.source else { return nil }
-            return SessionCard.Content(owner: owner, row: row, model: model)
+    /// One unfiltered order for the visual sections and keyboard navigation. Between queued turns the
+    /// sidebar keeps the session on the Working shelf, and the board follows it.
+    @MainActor private struct Sections {
+        let needsYou: [SessionSidebar.Row]
+        let working: [SessionSidebar.Row]
+        let finished: [SessionSidebar.Row]
+
+        init(_ model: SessionWindowModel) {
+            let sidebar = SessionSidebar(
+                projects: model.projects,
+                history: [],
+                owners: model.sessions.owners,
+                activity: model.lastActivity
+            )
+            needsYou = sidebar.needsYou
+            working = sidebar.section(.working)?.rows ?? []
+            finished = Array((sidebar.section(.active)?.rows ?? []).dropFirst(needsYou.count))
         }
     }
 
+    static func rows(_ model: SessionWindowModel) -> [SessionSidebar.Row] {
+        let sections = Sections(model)
+        return sections.needsYou + sections.working + sections.finished
+    }
+
     var body: some View {
-        let cards = Self.cards(model)
-        if cards.isEmpty {
+        let sections = Sections(model)
+        if model.sessions.owners.isEmpty {
             ContentUnavailableView {
                 Label("No agents running", systemImage: "square.grid.2x2")
             } actions: {
                 Button("New Session") { model.showingSetup = true }.disabled(!model.canStart)
             }
         } else {
-            let columns = Array(
-                repeating: GridItem(.flexible(), spacing: Self.spacing, alignment: .top),
-                count: Self.columnCount(width: width)
-            )
             ScrollView {
-                LazyVGrid(columns: columns, spacing: Self.spacing) {
-                    ForEach(cards) { card in
-                        SessionCard(content: card) { model.sidebarSelection = card.id }
-                            .contextMenu { SessionRowMenu(model: model, row: card.row) }
+                VStack(alignment: .leading, spacing: 24) {
+                    if !sections.needsYou.isEmpty {
+                        let columns = Array(
+                            repeating: GridItem(.flexible(), spacing: Self.spacing, alignment: .top),
+                            count: Self.columnCount(width: width)
+                        )
+                        VStack(alignment: .leading, spacing: Self.spacing) {
+                            heading("Needs You", count: sections.needsYou.count)
+                            LazyVGrid(columns: columns, spacing: Self.spacing) {
+                                ForEach(sections.needsYou) { card($0) }
+                            }
+                        }
                     }
+                    compactSection("Working", rows: sections.working)
+                    compactSection("Finished", rows: sections.finished)
                 }
+                .coordinateSpace(name: "board")
                 .padding(Self.padding)
             }
             .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 - 2 * Self.padding }
+        }
+    }
+
+    private func heading(_ title: LocalizedStringKey, count: Int) -> some View {
+        HStack {
+            Text(title).font(.headline)
+            Text(count, format: .number).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private func compactSection(_ title: LocalizedStringKey, rows: [SessionSidebar.Row]) -> some View {
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                heading(title, count: rows.count).padding(.bottom, 8)
+                ForEach(rows) { row in
+                    Divider()
+                    card(row)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func card(_ row: SessionSidebar.Row) -> some View {
+        if case .live(let owner) = row.source {
+            SessionCard(content: .init(owner: owner, row: row, model: model)) { model.sidebarSelection = row.id }
+                .contextMenu { SessionRowMenu(model: model, row: row) }
         }
     }
 }

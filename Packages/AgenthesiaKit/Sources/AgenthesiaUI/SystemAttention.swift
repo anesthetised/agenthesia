@@ -139,11 +139,15 @@ import UserNotifications
         await handle(action: action, userInfo: info)
     }
 
-    /// The notice exists only while its session is not in front, so show it even while the app is active.
+    /// The board, sidebar and menu already flag unseen results while the app is active.
+    nonisolated static func foregroundOptions(for identifier: String) -> UNNotificationPresentationOptions {
+        identifier.hasPrefix("finished.") ? [] : [.banner, .list, .sound]
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        Self.foregroundOptions(for: notification.request.identifier)
     }
 }

@@ -9,8 +9,8 @@ notifications and the Dock still reflect those sessions ([ADR-0026](../adr/0026-
   answer. At launch Agenthesia clears notifications from its previous run.
 - A session shown in an active window gets no banner, even when the reader has scrolled up. Other sessions
   can post banners even with Agenthesia in front. A banner names the session. Permission requests, a form's
-  message, `Sign-in needed` and failures request a sound. An unseen finished turn posts
-  `The agent finished its turn` silently.
+  message, `Sign-in needed` and failures request a sound. An unseen finished turn shows the silent banner
+  `The agent finished its turn` only while Agenthesia is inactive. An active app shows the blue dot instead.
 - Showing or ending the session or resolving the request removes the notice. Leaving a session with an unanswered request
   makes it eligible again. A failure seen in the window stays quiet until the session fails anew.
 - Clicking the banner opens the session. A lone blank draft or [board](board.md) shows it in place. Otherwise
@@ -21,12 +21,12 @@ notifications and the Dock still reflect those sessions ([ADR-0026](../adr/0026-
 
 ## Dock
 
-- The badge counts sessions waiting for sign-in, a permission or a form, including a session in front. Several
-  requests in one session count once. At zero the badge disappears. The [menu bar count](menu-bar.md#the-item)
-  also includes failures and unseen results.
-- The moon opens its eyes while any session needs input. One star lights per live session, up to five. Failed
-  sessions do not light stars. The tile uses the light sky while sessions run, then returns to the system-styled
-  app icon ([ADR-0031](../adr/0031-app-icon-and-dock-tile.md)).
+- The badge and [menu bar count](menu-bar.md#the-item) include sessions waiting for sign-in, a permission
+  or a form and sessions that failed, even in front. Several requests in one session count once.
+  At zero the badge disappears. Unseen results never raise the count.
+- The moon opens its eyes while the count is positive and the live tile is shown. One star lights per
+  live session, up to five. Failed sessions do not light stars. With no remaining live sessions the tile
+  returns to the system-styled app icon ([ADR-0031](../adr/0031-app-icon-and-dock-tile.md)).
 
 ## Quitting
 
@@ -39,6 +39,7 @@ notifications and the Dock still reflect those sessions ([ADR-0026](../adr/0026-
 
 ## Changes
 
+- 2026-12-19, #376. Count failed sessions in the badge and suppress finished banners while active.
 - 2026-12-19, #445. Quit protects unsaved queue edits even when every turn has finished.
 - 2026-12-19, #444. Remove the approval action from permission banners.
 - 2026-12-12, #388: documented current notification actions, Dock counts and quit confirmation from the code.

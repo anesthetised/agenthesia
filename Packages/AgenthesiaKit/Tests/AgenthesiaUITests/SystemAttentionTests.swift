@@ -47,6 +47,13 @@ import UserNotifications
         #expect(finished.category == nil && !finished.sound)
     }
 
+    @Test func aFinishedTurnStaysQuietInTheForeground() {
+        #expect(SystemAttention.foregroundOptions(for: "finished.session.3").isEmpty)
+        for id in ["failure.session", "input.request", "permission.request", "sign-in.session"] {
+            #expect(SystemAttention.foregroundOptions(for: id).contains(.banner))
+        }
+    }
+
     @Test func tapsOpenAndOnlyTheRejectActionAnswersARequest() {
         let session = UUID()
         let request = UUID()

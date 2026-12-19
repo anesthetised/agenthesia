@@ -62,6 +62,14 @@ CI builds with Xcode 27.2 on the `xcode-27` image only, and the app requires mac
 
 ## Next steps
 
+**#376 (attention and Overview).** Hosted tests cover grouping, shared counts, keyboard navigation through
+a filtered sidebar, elapsed time and a current-turn summary without an open transcript. In a separate app build
+with MockAgent and a temporary home, light mode showed the full command and one-time actions in Needs You.
+The live dark-mode check reached an empty Overview only. Separate offscreen captures in both appearances
+showed eight MockAgent sessions, including two identically titled cards with distinct commands, a question,
+one working session and four unread results. Native banners, Dock and menu interaction, a populated dark app
+window, VoiceOver and a live relaunch still need verification. Keep #368 open for the broader summary work.
+
 **#445 (queue edits and launch recovery).** MockAgent and window model tests cover navigation, held
 messages, concurrent saves, cancellation in two windows and a second draft with implicit defaults.
 Hosted tests cover the launch form. Native close and quit dialogs still need a live check.
@@ -133,7 +141,8 @@ both failed assertions locally. The CI log did not identify the trigger. Both te
 delays. With the probes removed, each passed five times alone and three times with its suite. No running-app check
 was needed because the app's behavior is unchanged.
 
-Dependencies across lanes: #371 needs #355 and #97; #376 needs #368; #363 needs #60 and #352; #366
+Dependencies across lanes: #371 needs #355 and #97. The Overview changes in #376 sample the committed
+step and reply directly until #368 provides broader summary fields. #363 needs #60 and #352. #366
 needs #357 and #60.
 
 **Where the lanes meet.** These files are changed by more than one lane; the order below avoids rebasing large changes.
@@ -143,7 +152,7 @@ needs #357 and #60.
 | `SessionController.swift` and the queue | #390 and #397 (landed), then #355–#359; #371 after #355. Nothing else changes the controller while #355–#357 are open |
 | `LiveSession.swift`, `MCPSocket.swift` | #71, then #356, then #360 |
 | `TranscriptTable.swift`, `LiveTranscript.swift` | #351, then #396 (scrolling), then #367, then #369, then #312 (the typed row model) |
-| `SessionController.transcript` and its readers (`RootView`, `SessionInspector`, the sidebar row, the menu bar) | #368 while the interface lane works on the sidebar (#353, #423); #376 after it |
+| `SessionController.transcript` and its readers (`RootView`, `SessionInspector`, the sidebar row, the menu bar) | #376 handles Working rows first. #368 covers the remaining readers and measurement |
 | `SessionSidebar.swift` and the sidebar's views | #352 (landed), #353 and #423, #381, #385, then #363 and #364 |
 | `PromptQueue.swift` and the composer | #390 (landed), #391, #393, #392, #394, then #366 |
 | Migrations of the session table | #353 (`settledAt`) and #60 (parent, task, agent name) take their numbers in merge order; each has a test on the previous schema file |

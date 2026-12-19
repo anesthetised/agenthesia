@@ -30,11 +30,18 @@ Noticeable UX changes are still decided with the owner first (AGENTS.md); the do
 | [transcript.md](transcript.md) | The transcript: selecting rows, Copy, keyboard navigation |
 | [merge.md](merge.md) | The merge sheet and the push after a merge |
 | [inspector.md](inspector.md) | The inspector: plan, changed files, workspace, agent |
+| [attention.md](attention.md) | Which sessions need a decision and which have an unread result |
+| [permissions.md](permissions.md) | Which operations can be approved or rejected from each surface |
+| [notifications.md](notifications.md) | Alerts, the Dock badge and quitting |
+| [review.md](review.md) | Reviewing changes, selection and Viewed marks |
 | [board.md](board.md) | The session board: the Overview row, ⌘0, the cards, answering a permission from a card |
 | [menu-bar.md](menu-bar.md) | The menu bar item: the Needs You count, the sessions that need you or work, answering a permission |
 
-Not written yet, each by the first pull request that changes it: review, permissions and forms,
-session sign-in, notifications and the Dock.
+The [composer](composer.md#docked-questions) covers input forms. Session sign-in still needs its own page.
+
+## Changes
+
+- 2026-12-19, #376. Index attention, permissions, notifications and review.
 
 ## File template
 

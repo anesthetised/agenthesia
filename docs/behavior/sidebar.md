@@ -12,10 +12,9 @@ has no selected row. The search text and the selection belong to the window.
   the board shows ([board.md](board.md)).
 - **The list** — every live session that is not in a turn, and every saved session that is not settled or archived
   ([ADR-0050](../adr/0050-settled-is-the-users-decision.md)), without a header: its first row follows Overview at the
-  rows' own spacing. The rows that need the user come first:
-  *needs input* (waits for sign-in, a permission or an input form), *failed* (startup or the connection failed) and
-  *done* (a turn finished and its end has not been on screen yet,
-  [ADR-0026's amendment](../adr/0026-app-wide-session-manager.md)); then the idle ones, each group in start order; then
+  rows' own spacing. [Requests and failures](attention.md) come first, together in start order.
+  Unseen results follow ([ADR-0026's amendment](../adr/0026-app-wide-session-manager.md)), then idle
+  sessions, each group in start order, then
   the saved ones, by the session's start. Selecting a saved row shows its transcript with Continue ([ADR-0017](../adr/0017-continue-saved-sessions.md)).
 - **Working** — live sessions that are starting (also before they have a project), running or stopping, and an idle
   (or done) session whose queue is about to start its next turn: not paused, not held by an edit of a queued message,
@@ -41,7 +40,7 @@ has no selected row. The search text and the selection belong to the window.
   in an active window is seen at once: its row goes straight to the idle rows, without a frame as done.
 
 *Why start order:* the list and Working do not re-sort by activity, so rows do not jump while the user aims at them;
-a row only moves between the list's two groups or to and from the shelf. Settled sorts by last activity because a list
+a row only moves between the list's groups or to and from the shelf. Settled sorts by last activity because a list
 whose visible times are out of order reads as a bug.
 
 ## Shelves
@@ -136,7 +135,9 @@ its call only by id takes the title the agent reported for that call.
 - Both shelves open while a query is entered, and their headers count the matches.
 - Archived sessions appear only in search results, in Settled order with the reason `Archived`
   ([ADR-0044](../adr/0044-delete-and-archive-sessions.md)).
-- Navigation and ⌘1…⌘9 use the filtered rows, so they only visit what is on screen.
+- Numbered shortcuts follow the filtered sidebar and reveal a collapsed shelf. Previous, Next and Next
+  Session Needing Input follow the filtered rows except on Overview, where they follow [the board](board.md).
+  Opening a card clears a query only when it would hide that session.
 
 ## Navigation
 
@@ -144,7 +145,8 @@ All in the Session menu, acting on the focused window:
 
 - `Previous Session` ⌥⌘[ and `Next Session` ⌥⌘] step through the visible rows in order — the list, Working,
   Settled — and wrap; the Overview row is not a stop. Archived rows are skipped even when a search shows them. From the
-  draft or the board, or when the selected row is not visible, Next selects the first row and Previous the last. Disabled when there is no row.
+  draft or when the selected row is hidden, Next selects the first row and Previous the last.
+  From Overview they start at the first or last session on the board. Disabled when there is no row.
 - `Next Session Needing Input` ⇧⌥⌘] goes to the next live row whose status is *needs input* (sign-in, permission or
   form), in the same order with wrap; failed and done rows are skipped. Disabled when none waits.
 - `Switch to Session` lists nine items, ⌘1…⌘9, for the first nine rows of the list then Working, in the order on
@@ -224,6 +226,7 @@ their next refresh, and a finished deletion triggers one in every window.
 
 ## Changes
 
+- 2026-12-19, #376. Order requests and failures ahead of results and reveal sessions selected on Overview.
 - 2026-12-19, #445. Keep a failed launch selectable by its first prompt until retry or discard.
 
 - 2026-12-19, #445. Show which session is waiting for a queued message to be saved or cancelled.

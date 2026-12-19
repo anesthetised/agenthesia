@@ -1,4 +1,11 @@
 extension LiveSession {
+    /// What this activity asks of the user. An unread result stays visible without adding to the badge.
+    public enum Attention: Sendable {
+        case blocking, failed, finished, none
+
+        public var needsYou: Bool { self == .blocking || self == .failed }
+    }
+
     /// A live session's state in priority order (ADR-0026).
     public enum Activity: String, Sendable {
         case needsInput = "Needs input"
@@ -6,6 +13,15 @@ extension LiveSession {
         case working = "Working"
         case done = "Done"
         case idle = "Idle"
+
+        public var attention: Attention {
+            switch self {
+            case .needsInput: .blocking
+            case .failed: .failed
+            case .done: .finished
+            case .working, .idle: .none
+            }
+        }
 
         static func derive(
             starting: Bool,

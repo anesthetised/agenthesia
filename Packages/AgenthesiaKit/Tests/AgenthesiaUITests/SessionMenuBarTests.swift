@@ -161,6 +161,20 @@ import Testing
         await manager.closeAll()
     }
 
+    @Test func anUnseenResultIsListedWithoutCountingTowardNeedsYou() async throws {
+        let (directory, manager, agent) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let owner = manager.start(directory: directory, agent: agent)
+        await owner.startup?.value
+        await owner.send("hello")
+        let menu = SessionMenu(owners: manager.owners)
+        #expect(menu.needsYou.isEmpty && menu.working.isEmpty)
+        #expect(menu.finished.count == 1 && menu.finished.first?.sessionID == owner.sessionID)
+        owner.markSeen()
+        #expect(SessionMenu(owners: manager.owners).finished.isEmpty)
+        await manager.closeAll()
+    }
+
     @Test func anIdleSessionIsNotListed() async throws {
         let (directory, manager, agent) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -182,14 +196,22 @@ import Testing
         await owner.send("plan")
         await eventually { controller.transcript.plan != nil }
         owner.markSeen()
-        let turn = Task { await owner.send("slow") }
-        await eventually { controller.status == .running }
+        try #require(await owner.submit("slow"))
+        let before = try #require(SessionMenu(owners: manager.owners).working.first)
+        #expect(!before.text.contains("Echo it back"))
+        #expect(before.text.contains(" · Working "))
 
+        // No transcript window publishes this update. The menu must sample the new turn's plan.
+        let id = try #require(controller.session.agentSessionID)
+        let step = ACP.PlanEntry(content: "Check results", priority: .medium, status: .inProgress)
+        let update = ACP.SessionUpdate.plan(.init(entries: [step]))
+        let notification = try JSONValue(encoding: ACP.V1.SessionNotification(sessionId: id, update: update))
+        let raw = try JSONEncoder().encode(Message.notification(method: "session/update", params: notification))
+        await controller.sessionUpdate(update, in: id, rawNotification: raw)
         let entry = try #require(SessionMenu(owners: manager.owners).working.first)
-        #expect(entry.text.hasSuffix(" · Echo it back"))
+        #expect(entry.text.hasSuffix(" · Check results"))
 
         await owner.stop()
-        await turn.value
         await manager.closeAll()
     }
 
@@ -204,6 +226,7 @@ import Testing
         let menu = SessionMenu(owners: manager.owners)
         let entry = try #require(menu.needsYou.first)
         #expect(entry.text.hasSuffix(" · Failed"))
+        #expect(entry.opensOverview == (owner.sessionID == nil))
         #expect(entry.request == nil)
         await manager.closeAll()
     }

@@ -83,15 +83,19 @@ public import Persistence
     /// The section of that kind, or nil when it has no rows.
     public func section(_ kind: Kind) -> Section? { sections.first { $0.kind == kind } }
 
-    /// The rows that need the user, at the top of the list: needs input, failed or done. The menu bar lists them
-    /// under Needs You.
+    /// The blocking and failed sessions at the top of the list.
     public var needsYou: [Row] {
         (section(.active)?.rows ?? []).filter {
-            if case .live(let owner) = $0.source { Self.needsYou(owner.activity) } else { false }
+            if case .live(let owner) = $0.source { owner.activity.attention.needsYou } else { false }
         }
     }
 
-    static func needsYou(_ activity: LiveSession.Activity) -> Bool { [.needsInput, .failed, .done].contains(activity) }
+    /// Unseen results outside the Working shelf. A queued turn can keep a session on the shelf.
+    public var finished: [Row] {
+        (section(.active)?.rows ?? []).filter {
+            if case .live(let owner) = $0.source { owner.activity.attention == .finished } else { false }
+        }
+    }
 
     /// Whether a live session is on the Working shelf: in a turn, or between the turns of a queue that is about to
     /// start the next one, so that its row does not bounce between the shelf and the list.
@@ -121,8 +125,8 @@ public import Persistence
         Array(sections.filter { $0.kind != .settled }.flatMap(\.rows).prefix(Self.numberedCount))
     }
 
-    /// - The list: live sessions that are not working (`isWorking`), those that wait for a permission or input,
-    ///   failed, or finished unseen first, then the idle ones; each group in start order. Then the saved sessions that
+    /// - The list: blocking and failed live sessions, then unseen results, then idle sessions, in start
+    ///   order within each group. Then the saved sessions that
     ///   are not settled or archived (ADR-0050), by the session's start.
     /// - Working: live sessions that are starting, running or stopping, or about to start a queued turn, in start
     ///   order.
@@ -156,6 +160,10 @@ public import Persistence
             Self.isWorking(owner.activity, queueDue: Self.queueDue(owner.controller))
         }
         let open = live.filter { !onShelf($0.0) }
+        let active =
+            open.filter { $0.0.activity.attention.needsYou }
+            + open.filter { $0.0.activity.attention == .finished }
+            + open.filter { $0.0.activity.attention == .none }
         let saved = history.filter { !liveIDs.contains($0.id) && (filtered || $0.archivedAt == nil) }
         // An archived session that a search lists is among the settled ones.
         let isSettled = { (record: SessionRecord) in record.settledAt != nil || record.archivedAt != nil }
@@ -165,7 +173,7 @@ public import Persistence
         let kinds: [(Kind, [Row])] = [
             (
                 .active,
-                (open.filter { Self.needsYou($0.0.activity) } + open.filter { !Self.needsYou($0.0.activity) }).map(\.1)
+                active.map(\.1)
                     + saved.filter { !isSettled($0) }.sorted { $0.createdAt < $1.createdAt }.map(savedRow)
             ),
             (.working, live.filter { onShelf($0.0) }.map(\.1)),

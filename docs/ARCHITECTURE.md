@@ -590,7 +590,11 @@ The session board ([ADR-0046](adr/0046-session-board-and-menu-bar.md), [behavior
 the window, not a scene: `SessionWindowModel.showingBoard` sits beside `showingSetup` (set together, since neither shows
 a session; any assignment to `showingSetup` leaves the board), `showBoard()` (the sidebar's Overview row tagged
 `SessionWindowModel.overviewID`, a deleted session) drops the displayed owner, and `WindowTarget.board` restores it.
-`SessionBoard` builds `SessionCard.Content` for each live row of an unfiltered `SessionSidebar`: the row's title,
+`SessionBoard.rows` uses the same unfiltered `SessionSidebar` as the visible groups for keyboard navigation.
+Needs You precedes Working, then Finished. A selection reveals the row and clears a search that hides it.
+Each Working row samples the committed step and current turn's last line on its one-second clock.
+This also works with no transcript display link. It does not publish the full transcript on a timer.
+`SessionCard.Content` combines the row's title,
 project and reason (`SessionWindowModel.reason(of:)`, shared with the row), `SessionSidebar.shelfTime`, the agent's last
 line (`TranscriptState.agentLastLine`, Core, pure) and the oldest pending permission with `PermissionChoice.choices`
 for the visible operation. A card's options reuse `DockedPermission`'s operation line, `PermissionArming` and
@@ -653,14 +657,17 @@ return and uses the latest snapshot. `SystemAttention` clears pending and delive
 `SystemAttention` routes a tap via `agenthesia://session/<id>` (`App/Info.plist`) to `RootView`'s `onOpenURL`.
 `WindowTarget` parses the URL for selection only (`SessionWindowModel.activate`). Decisions bypass activation.
 `SessionAttention.reject` rechecks the pending request and one-time rejection option by session and request ID.
-`AttentionSink.setDock(badge:live:)` carries separate counts for `.needsInput` and all nonfailed owners.
+`LiveSession.Activity.attention` maps each session to blocking, failed, finished or none
+([behavior](behavior/attention.md)). `SessionManager.attentionCount` counts blocking and failed owners once
+for the menu and the Dock. `AttentionSink.setDock(badge:live:)` also carries the nonfailed owner count.
+`SystemAttention` suppresses completion banners when the application is active.
 `SystemAttention` caches the last `DockIconState` to avoid redundant redraws. `DockTileRenderer` hosts `AppIcon`
 while the live count is positive and otherwise removes the custom view so macOS composes `App/AppIcon.icon`.
 
 The menu bar item ([ADR-0046](adr/0046-session-board-and-menu-bar.md), [behavior](behavior/menu-bar.md)) is a
 `MenuBarExtra` scene in `App/` holding two UI views, `SessionMenuBarLabel` and `SessionMenuBarContent`, which read
-`SessionManager` and rebuild when it changes. `SessionMenu` derives the entries from `SessionSidebar.needsYou` and the
-Working section (`LiveSession.reason`; `PlanProgress.current` or `SessionSidebar.shelfTime`), a session opens through
+`SessionManager` and rebuild when it changes. `SessionMenu` uses the sidebar's requests and failures,
+Working shelf and unread results. A session opens through
 its `WindowTarget` URL as a notification does. Background menus and banners only offer a one-time rejection.
 `PermissionChoice` permits a one-time approval on the [board](behavior/board.md) only for an explicit, fully
 displayed command without a diff. `WindowPresence` counts visible main-capable windows from

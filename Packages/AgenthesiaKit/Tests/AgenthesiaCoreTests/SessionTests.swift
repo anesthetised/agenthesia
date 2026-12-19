@@ -1165,6 +1165,70 @@ extension SessionControllerTests {
         await controller.close()
     }
 
+    @Test func overlappingOperationWritesHoldOnlyTheirOwnPermissionUntilBothAreApplied() async throws {
+        let fixture = try Fixture()
+        let controller = try await fixture.live()
+        let path = fixture.directory.appending(path: "proposed.txt").path
+        let turn = Task { try await controller.send([.init(text: "write \(path) content")]) }
+        let request = try #require(await pending(controller).first)
+        let agent = try #require(controller.session.agentSessionID)
+        let other = Task {
+            await controller.requestPermission(for: .init(toolCallId: "other"), options: choices, in: agent)
+        }
+        let independent = await pending(controller, count: 2)[1]
+        let call = request.toolCall.toolCallId
+        let first = ACP.SessionUpdate.toolCall(.init(toolCallId: call, title: "Edit", locations: [.init(path: "a")]))
+        let second = ACP.SessionUpdate.toolCallUpdate(.init(toolCallId: call, locations: [.init(path: "b")]))
+        let firstRaw = try rawUpdate(first, session: agent)
+        let secondRaw = try rawUpdate(second, session: agent)
+        let firstGate = Gate()
+        let secondGate = Gate()
+        let store = fixture.store
+        controller.appendEvents = { events, id in
+            if events.first?.payload == firstRaw { await firstGate.suspend() }
+            if events.first?.payload == secondRaw { await secondGate.suspend() }
+            return try await store.append(events, to: id)
+        }
+        let firstWrite = Task { await controller.sessionUpdate(first, in: agent, rawNotification: firstRaw) }
+        await firstGate.waitUntilEntered()
+        let tail = controller.log.tail
+        let secondWrite = Task { await controller.sessionUpdate(second, in: agent, rawNotification: secondRaw) }
+        await eventually { controller.log.tail != tail }
+        #expect(!controller.answerPermission(request.id, with: "allow"))
+        #expect(controller.answerPermission(independent.id, with: "reject"))
+        await firstGate.open()
+        await firstWrite.value
+        await secondGate.waitUntilEntered()
+        #expect(controller.pendingPermissions.first?.toolCall.locations?.first?.path == "a")
+        #expect(!controller.answerPermission(request.id, with: "allow"))
+        await secondGate.open()
+        await secondWrite.value
+        #expect(controller.pendingPermissions.first?.toolCall.locations?.first?.path == "b")
+        #expect(controller.answerPermission(request.id, with: "reject"))
+        #expect(await other.value == .selected("reject"))
+        try await turn.value
+        let restored = try await SessionController.restore(id: controller.session.id, store: fixture.store)
+        let record = restored.transcript.items.compactMap(\.permission).first
+        #expect(record?.toolCall.locations?.first?.path == "b" && record?.outcome == .selected("reject"))
+        await controller.close()
+    }
+
+    @Test func aFailedOperationWriteCancelsTheRequest() async throws {
+        let fixture = try Fixture()
+        let controller = try await fixture.live()
+        let path = fixture.directory.appending(path: "proposed.txt").path
+        let turn = Task { try await controller.send([.init(text: "write \(path) content")]) }
+        let request = try #require(await pending(controller).first)
+        let agent = try #require(controller.session.agentSessionID)
+        let update = ACP.SessionUpdate.toolCallUpdate(.init(toolCallId: request.toolCall.toolCallId, kind: .edit))
+        controller.appendEvents = { _, _ in throw CocoaError(.fileWriteOutOfSpace) }
+        await controller.sessionUpdate(update, in: agent, rawNotification: try rawUpdate(update, session: agent))
+        #expect(controller.status == .failed && controller.pendingPermissions.isEmpty)
+        #expect(!controller.answerPermission(request.id, with: "allow"))
+        _ = await turn.result
+        await controller.close()
+    }
+
     @Test func aPendingRequestFollowsLaterUpdatesOfItsCall() async throws {
         let fixture = try Fixture()
         let controller = try await fixture.live()

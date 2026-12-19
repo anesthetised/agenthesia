@@ -48,10 +48,12 @@ public enum PermissionCommand {
         case .string(let string): return string
         case .array(let items):
             let arguments = items.compactMap(\.stringValue)
-            guard arguments.count == items.count else { return nil }
+            guard arguments.count == items.count, let executable = arguments.first,
+                !executable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return nil }
             // Extra arguments after the script set $0, $1, … inside the shell. Keep the whole invocation then.
             if arguments.count == 3,
-                ["bash", "sh", "zsh"].contains(arguments[0].split(separator: "/").last.map(String.init)),
+                ["bash", "sh", "zsh", "/bin/bash", "/bin/sh", "/bin/zsh"].contains(executable),
                 ["-c", "-lc"].contains(arguments[1])
             {
                 return arguments[2]

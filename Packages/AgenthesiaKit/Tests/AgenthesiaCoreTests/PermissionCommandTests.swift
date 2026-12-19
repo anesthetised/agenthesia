@@ -63,6 +63,16 @@ struct PermissionCommandTests {
         #expect(PermissionCommand.of(flags) == "/bin/bash -ec 'false; echo skipped'")
     }
 
+    @Test func aCustomProgramNamedLikeAShellKeepsItsExecutableAndArguments() {
+        let local = call(rawInput: ["command": ["./tools/bash", "-c", "echo hello"]])
+        #expect(PermissionCommand.explicitCommand(of: local) == "./tools/bash -c 'echo hello'")
+        let absolute = call(rawInput: ["command": ["/tmp/sh", "-lc", "pwd"]])
+        #expect(PermissionCommand.explicitCommand(of: absolute) == "/tmp/sh -lc pwd")
+        #expect(PermissionCommand.explicitCommand(of: call(rawInput: ["command": ["", "echo"]])) == nil)
+        #expect(PermissionCommand.explicitCommand(of: call(rawInput: ["command": ["  "]])) == nil)
+        #expect(PermissionCommand.explicitCommand(of: call(rawInput: ["command": []])) == nil)
+    }
+
     @Test func aStructuredCommandExcludesDescriptionsAndBlankInput() {
         let title = call(title: "Bash", content: [text("Run tests")])
         #expect(PermissionCommand.explicitCommand(of: title) == nil)

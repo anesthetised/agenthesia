@@ -93,6 +93,19 @@ import Testing
         #expect(same.identity == filled.identity)
     }
 
+    @Test func aDifferentTargetOrKindRearmsAndAnnouncesTheNewOperation() throws {
+        var pending = request(.init(toolCallId: "op", title: "Work", kind: .read, locations: [.init(path: "a")]))
+        let initial = try #require(DockedPermission([pending]))
+        pending.toolCall.locations = [.init(path: "b")]
+        let moved = try #require(DockedPermission([pending]))
+        #expect(initial.identity != moved.identity)
+        #expect(initial.announcement != moved.announcement && moved.announcement.contains(" · b"))
+        pending.toolCall.kind = .edit
+        let edit = try #require(DockedPermission([pending]))
+        #expect(moved.identity != edit.identity)
+        #expect(edit.announcement == "Permission request: Edit · b")
+    }
+
     @Test func changingOnlyTheDiffRestartsArming() throws {
         var pending = request(.init(toolCallId: "edit", title: "Update notes", kind: .edit))
         pending.toolCall.content = [.diff(.init(path: "notes.md", oldText: "a", newText: "b"))]

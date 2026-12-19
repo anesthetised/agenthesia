@@ -12,15 +12,24 @@ public enum PermissionCommand {
 
     /// Only a structured command identifies what would run. Text and titles may just name the tool.
     public static func explicitCommand(of call: ACP.ToolCall) -> String? {
-        guard call.kind == .execute, let command = call.rawInput?["command"].flatMap(words) else { return nil }
+        guard call.kind == .execute, let input = call.rawInput, let value = input["command"] else { return nil }
+        // Separate argument fields have no standard shell semantics. Never authorize the executable alone.
+        guard argumentKeys.allSatisfy({ input[$0] == nil }), let command = words(value) else { return nil }
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
+
+    private static let argumentKeys = ["args", "arguments", "argv"]
 
     /// Some agents send only text or a title, or send the structured command in a later update.
     public static func of(_ call: ACP.ToolCall) -> String? {
         guard call.kind == .execute else { return nil }
         if let command = explicitCommand(of: call) { return command }
+        if let input = call.rawInput, let executable = input["command"]?.stringValue,
+            let args = argumentKeys.compactMap({ input[$0] }).first, case .array(let values) = args
+        {
+            return words(.array([.string(executable)] + values))
+        }
         let candidates: [String?] = [
             (call.content ?? []).compactMap { content -> String? in
                 if case .content(let block) = content, case .text(let text) = block.content { text.text } else { nil }

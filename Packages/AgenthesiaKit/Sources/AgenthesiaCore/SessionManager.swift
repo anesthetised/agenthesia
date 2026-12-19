@@ -354,8 +354,9 @@ public final class SessionManager {
             let resolve = environment ?? LiveSession.shellEnvironment
             let values = await resolve().values
             let commit: String
+            let tip: String
             do {
-                commit = try await SessionWorkspace.merge(
+                (commit, tip) = try await SessionWorkspace.mergeWithTip(
                     worktree,
                     into: base,
                     baseRevision: session.baseRevision,
@@ -384,7 +385,7 @@ public final class SessionManager {
                     try await SessionWorkspace.push(base, in: worktree.projectDirectory, environment: values)
                 } catch { pushFailure = error.localizedDescription }
             }
-            do { try await SessionWorkspace.remove(worktree) } catch {
+            do { try await SessionWorkspace.remove(worktree, afterMerging: tip) } catch {
                 let pushed = pushFailure.map { " The push failed too: \($0)" } ?? ""
                 throw MergeError.worktreeKept(commit: commit, reason: error.localizedDescription + pushed)
             }

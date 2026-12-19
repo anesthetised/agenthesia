@@ -160,7 +160,9 @@ import os
     }
 
     /// ⌥⌘V needs the review pane and a selected file.
-    var canMarkViewed: Bool { isReviewShown && review?.selectedPath != nil && review?.isShowingPreviousVersion == false }
+    var canMarkViewed: Bool {
+        isReviewShown && review?.selectedPath != nil && review?.isShowingPreviousVersion == false
+    }
 
     /// ⌥⌘V: marks the selected file viewed and moves to the next unviewed one.
     func markViewedAndAdvance() { review?.markSelectedViewedAndAdvance() }
@@ -854,7 +856,9 @@ import os
     func requestMerge() async {
         guard canMerge, let displayed else { return }
         let request = MergeRequest(
-            session: displayed.session, message: displayed.transcript.mergeMessage, subdirectory: displayedWorktree?.subdirectory
+            session: displayed.session,
+            message: displayed.transcript.mergeMessage,
+            subdirectory: displayedWorktree?.subdirectory
         )
         merge = request
         do { request.check = try await sessions.mergeCheck(request.session) } catch {
@@ -873,7 +877,10 @@ import os
         var committed: SessionManager.MergeError?
         do {
             try await sessions.merge(
-                request.session, message: request.message, push: request.pushes, expectedPaths: request.paths
+                request.session,
+                message: request.message,
+                push: request.pushes,
+                expectedPaths: request.paths
             )
         } catch let error as SessionManager.MergeError {
             switch error {

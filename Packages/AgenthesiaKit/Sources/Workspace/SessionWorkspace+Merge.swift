@@ -81,6 +81,25 @@ extension SessionWorkspace {
         environment: [String: String]? = nil,
         expectedPaths: [String]? = nil
     ) async throws -> String {
+        try await mergeWithTip(
+            worktree,
+            into: baseBranch,
+            baseRevision: baseRevision,
+            message: message,
+            environment: environment,
+            expectedPaths: expectedPaths
+        ).commit
+    }
+
+    /// The tip identifies the branch state that can safely be cleaned up after recording and pushing.
+    package static func mergeWithTip(
+        _ worktree: Worktree,
+        into baseBranch: String?,
+        baseRevision: String? = nil,
+        message: String,
+        environment: [String: String]? = nil,
+        expectedPaths: [String]? = nil
+    ) async throws -> (commit: String, tip: String) {
         guard let baseBranch else { throw MergeFailure.blocked(.noBaseBranch) }
         return try await blocking {
             switch try check(worktree, baseBranch, baseRevision) {
@@ -122,6 +141,25 @@ extension SessionWorkspace {
                 let conflicts = unmerged.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
                 throw conflicts.isEmpty ? MergeFailure.failed(error.message) : .conflicts(conflicts)
             }
+            // The base can rename a session file outside the confirmed folder. Verify Git's actual
+            // destination paths before committing. A change already present on the base may disappear.
+            if let expectedPaths {
+                do {
+                    let staged = try gitOutput(
+                        ["diff", "--cached", "--name-only", "--no-renames", "-z"],
+                        in: project
+                    )
+                    let actual = try staged.split(separator: 0).map(reviewPath)
+                    guard Set(actual).isSubset(of: expectedPaths) else {
+                        throw MergeFailure.failed(
+                            "Git redirected a change to another path. Resolve the rename before merging."
+                        )
+                    }
+                } catch {
+                    try restore(project, after: error.localizedDescription)
+                    throw error
+                }
+            }
             // The session's changes may already be on the base branch.
             if (try? git(["diff", "--cached", "--quiet"], in: project)) != nil {
                 try restore(project, after: "Nothing to merge.")
@@ -133,7 +171,7 @@ extension SessionWorkspace {
                 try restore(project, after: error.message)
                 throw MergeFailure.failed(error.message)
             }
-            return try git(["rev-parse", "HEAD"], in: project)
+            return (try git(["rev-parse", "HEAD"], in: project), tip)
         }
     }
 

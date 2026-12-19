@@ -34,7 +34,8 @@ public import Workspace
     /// The view keeps displaying its last rendered diff until the replacement finishes rendering.
     public var renderedDocument: Document?
     public var isShowingPreviousVersion: Bool {
-        isHolding || (renderedDocument != nil && renderedDocument != document)
+        isHolding
+            || (renderedDocument != nil && (renderedDocument != document || renderedDocument?.path != selectedPath))
     }
     private var held: (document: Document?, error: String?)?
     /// A refresh can change contents without changing the selected path or base revision.

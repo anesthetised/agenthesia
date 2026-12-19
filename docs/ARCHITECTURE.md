@@ -257,9 +257,11 @@ missing base branch, a base branch that does not contain `baseRevision` yet (`gi
 started from a fetched upstream the user has not pulled; ADR-0047), a checkout on another branch, with tracked changes or with a merge, cherry-pick,
 revert or rebase in progress, a worktree that is missing, off its branch or has unresolved conflicts, and
 nothing to merge; otherwise it counts files changed from the merge base and the session's commits.
-`SessionWorkspace.merge` repeats the check, commits uncommitted work in the worktree (no hooks at all,
-unsigned, squashed away), runs `git merge --squash` and `git commit -F` in the checkout, and returns the new
-commit. The final commit gets the login shell's environment
+`SessionWorkspace.mergeWithTip` repeats the check, commits uncommitted work in the worktree (without
+hooks or signing), then squashes the checked tip. The staged destination paths must be a subset of the
+confirmed paths, including when a rename on the base redirects a change. Otherwise the checkout is restored.
+The result includes the new commit and the tip that was merged. Cleanup checks the tip again and uses
+non-forced worktree removal to preserve new work. The final commit gets the login shell's environment
 (`ShellEnvironment`, as for agents), so hooks and signing find their tools when the app was opened from the
 Dock. A conflict, a refused squash, a rejecting hook or an empty squash runs `git reset --merge`, which
 restores the checkout and removes `SQUASH_MSG`; if that reset fails as well, the failure says so.

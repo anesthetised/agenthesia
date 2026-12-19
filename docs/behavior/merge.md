@@ -24,6 +24,9 @@ the selected folder.
 - For a nested worktree the sheet lists all paths outside the session folder under `Includes changes outside
   <folder>`. Review shows their diffs. The merge checks the path list again, including after staging. If it
   changed, reopen Merge to confirm the new list. Content changes at an unchanged path do not trigger this check.
+- If the base branch renamed a file and Git would apply the change at another path, Merge restores the
+  checkout and asks the user to resolve the rename. If the worktree has new files, edits or commits after
+  the squash, cleanup leaves it in place. The merged commit stays recorded.
 - A conflict or a refused commit keeps the sheet open with the failure; the checkout is restored.
 
 ## Push after merge

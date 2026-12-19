@@ -121,6 +121,41 @@ import Testing
         #expect(try read("session", in: fixture.repo) == "session")
     }
 
+    @Test func aBaseRenameCannotRedirectTheSquashOutsideTheConfirmedPaths() async throws {
+        let fixture = try await fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let (workspace, worktree) = try await fixture.prepare()
+        try write("updated", to: "file", in: workspace.workingDirectory)
+        try await SessionWorkspace.git(["mv", "file", "outside"], in: fixture.repo)
+        try await fixture.commit("Move file", in: fixture.repo)
+        let base = try await head(fixture.repo)
+        await #expect(throws: SessionWorkspace.MergeFailure.self) {
+            try await SessionWorkspace.merge(worktree, into: "main", message: "Session", expectedPaths: ["file"])
+        }
+        try await expectRestored(fixture, at: base)
+        #expect(try read("outside", in: fixture.repo) == "committed")
+        #expect(try read("file", in: workspace.workingDirectory) == "updated")
+    }
+
+    @Test func automaticCleanupKeepsWorkCreatedDuringTheFinalCommit() async throws {
+        let fixture = try await fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let (workspace, worktree) = try await fixture.prepare()
+        try write("updated", to: "file", in: workspace.workingDirectory)
+        try installHook("pre-commit", "echo late > '\(worktree.directory.path)/late'", in: fixture)
+        let result = try await SessionWorkspace.mergeWithTip(worktree, into: "main", message: "Session")
+        await #expect(throws: SessionWorkspace.WorkspaceError.self) {
+            try await SessionWorkspace.remove(worktree, afterMerging: result.tip)
+        }
+        #expect(try read("late", in: worktree.directory) == "late\n")
+        try await SessionWorkspace.git(["add", "late"], in: worktree.directory)
+        try await fixture.commit("Late", in: worktree.directory)
+        await #expect(throws: SessionWorkspace.WorkspaceError.self) {
+            try await SessionWorkspace.remove(worktree, afterMerging: result.tip)
+        }
+        #expect(try read("late", in: worktree.directory) == "late\n")
+    }
+
     @Test func aConflictRestoresTheCheckoutAndReportsThePaths() async throws {
         let fixture = try await fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }

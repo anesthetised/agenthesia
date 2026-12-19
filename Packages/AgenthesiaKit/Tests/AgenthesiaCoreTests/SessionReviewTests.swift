@@ -138,6 +138,9 @@ import Testing
         #expect(review.document?.new == "revised again\n" && review.viewedCount == 0)
         review.markSelectedViewedAndAdvance()
         #expect(review.viewed.isViewed("a") && review.selectedPath == "b")
+        // Another keypress before the second file loads must not skip it.
+        review.markSelectedViewedAndAdvance()
+        #expect(review.selectedPath == "b" && !review.viewed.isViewed("b"))
     }
 
     @Test func aTrackedFileRemovedOnlyFromTheIndexHasOneReviewRow() async throws {

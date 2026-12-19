@@ -44,6 +44,7 @@ a request or ask the agent about selected lines ([ADR-0041](../adr/0041-review-p
   stays put. The footer counts marks, for example `2 of 5 viewed`.
 - While an earlier diff is held, that file cannot be marked viewed. ⌥⌘V stays on the file. `Show latest`
   reveals the replacement without marking it. The mark becomes available once the new diff is rendered.
+  Advancing again while the old file is still visible cannot mark the next file.
   Quoting the earlier selection remains available.
 - A file loses its mark when it leaves the list or its status, size or modification time changes, even on a
   `touch`. Marks belong to this window and session. They survive hiding review and switching sessions, and clear

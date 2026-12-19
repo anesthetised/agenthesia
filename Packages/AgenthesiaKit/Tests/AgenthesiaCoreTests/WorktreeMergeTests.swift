@@ -49,7 +49,10 @@ import Testing
         let legacy = "agenthesia/\(id.uuidString.lowercased())"
         let session = try await helpers.savedSession(fixture, branch: legacy, stored: nil, id: id)
         try write("hello", to: "greeting.txt", in: session)
-        #expect(try await manager.mergeCheck(session) == .ready(baseBranch: "main", files: 1, commits: 0))
+        #expect(
+            try await manager.mergeCheck(session)
+                == .ready(baseBranch: "main", files: 1, commits: 0, paths: ["greeting.txt"])
+        )
         let commit = try await manager.merge(session, message: "Add a greeting")
         #expect(try await helpers.git(["rev-parse", "main"], in: fixture.repo) == commit)
         #expect(!FileManager.default.fileExists(atPath: session.workingDirectory))
@@ -76,7 +79,7 @@ import Testing
         try write("hello", to: "greeting.txt", in: session)
         #expect(
             try await manager.mergeCheck(session)
-                == .ready(baseBranch: "main", files: 1, commits: 0, pushRemote: "origin")
+                == .ready(baseBranch: "main", files: 1, commits: 0, paths: ["greeting.txt"], pushRemote: "origin")
         )
         let commit = try await manager.merge(session, message: "Add a greeting", push: true)
         #expect(try await helpers.git(["rev-parse", "main"], in: remote) == commit)
@@ -126,7 +129,10 @@ import Testing
         await owner.send("Add a greeting\nwith details")
         #expect(owner.controller?.transcript.mergeMessage == "Add a greeting")
         try write("hello", to: "greeting.txt", in: session)
-        #expect(try await manager.mergeCheck(session) == .ready(baseBranch: "main", files: 1, commits: 0))
+        #expect(
+            try await manager.mergeCheck(session)
+                == .ready(baseBranch: "main", files: 1, commits: 0, paths: ["greeting.txt"])
+        )
 
         let commit = try await manager.merge(session, message: "Add a greeting")
         #expect(try await helpers.git(["rev-parse", "main"], in: fixture.repo) == commit)
@@ -162,7 +168,10 @@ import Testing
         try write("more", to: "more.txt", in: session)
         await manager.end(owner)
 
-        #expect(try await manager.mergeCheck(session) == .ready(baseBranch: "main", files: 2, commits: 1))
+        #expect(
+            try await manager.mergeCheck(session)
+                == .ready(baseBranch: "main", files: 2, commits: 1, paths: ["more.txt", "work.txt"])
+        )
         let commit = try await manager.merge(session, message: "Saved work")
         #expect(manager.owners.isEmpty)
         #expect(try await helpers.git(["rev-list", "--count", "HEAD"], in: fixture.repo) == "2")

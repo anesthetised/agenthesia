@@ -41,6 +41,7 @@ public final class SessionFiles {
     @ObservationIgnored private var selection = UUID()
     @ObservationIgnored private var index: FileIndex?
     @ObservationIgnored private var watcher: SessionFileChanges?
+    public private(set) var worktree: SessionWorkspace.Worktree?
     @ObservationIgnored private var scan: Task<Void, Never>?
     @ObservationIgnored private var invalidation: Task<Void, Never>?
     @ObservationIgnored private var search: Task<Void, Never>?
@@ -65,8 +66,8 @@ public final class SessionFiles {
 
     public init() {}
 
-    public func attach(_ session: SessionRecord?) async {
-        guard sessionID != session?.id || !attached else { return }
+    public func attach(_ session: SessionRecord?, worktree: SessionWorkspace.Worktree? = nil) async {
+        guard sessionID != session?.id || self.worktree != worktree || !attached else { return }
         close()
         guard let session else { return }
         sessionID = session.id
@@ -80,6 +81,8 @@ public final class SessionFiles {
         }
         guard isCurrent(token) else { return }
         self.root = root
+        // Watch the entire worktree for Review. Browsing, Changed and file reads keep the session root.
+        self.worktree = worktree
         baseRevision = session.baseRevision
         // The first scan also starts watching.
         await refresh()
@@ -144,7 +147,7 @@ public final class SessionFiles {
             changesError = nil
             watcher?.close(); watcher = nil
         }
-        await watch(root, token: token)
+        await watch(worktree?.directory ?? root, token: token)
         guard isCurrent(token) else { return }
         do {
             let updated = try await indexLoader(root, git)
@@ -287,7 +290,7 @@ public final class SessionFiles {
         invalidation?.cancel(); invalidation = nil
         search?.cancel(); search = nil
         closeDocument()
-        root = nil; baseRevision = nil; isGitRepository = false
+        worktree = nil; root = nil; baseRevision = nil; isGitRepository = false
         matches = []; changedPaths = []; changeStats = ChangeStats(); index = nil; query = ""
         if !indexedPaths.isEmpty { indexedPaths = []; indexRevision += 1 }
         lastScan = nil; indexError = nil; changesError = nil; watchError = nil; isLoadingIndex = false;

@@ -17,8 +17,24 @@ struct MergeSheet: View {
             case .blocked(let explanation):
                 Label(explanation, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            case .ready(let base, let files, let commits, let remote):
+            case .ready(let base, let files, let commits, _, let remote):
                 Text(Self.summary(base: base, files: files, commits: commits)).foregroundStyle(.secondary)
+                let outside = request.outsidePaths
+                if let folder = request.subdirectory, !outside.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label("Includes changes outside \(folder)", systemImage: "folder")
+                            .font(.subheadline.weight(.semibold))
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 3) {
+                                ForEach(Array(outside.enumerated()), id: \.offset) { _, path in
+                                    Text(verbatim: path).font(.callout.monospaced()).textSelection(.enabled)
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 112)
+                        .scrollBounceBehavior(.basedOnSize)
+                    }
+                }
                 if let remote {
                     Toggle("Push \(base) to \(remote)", isOn: $pushAfterMerge).disabled(request.isMerging)
                 }

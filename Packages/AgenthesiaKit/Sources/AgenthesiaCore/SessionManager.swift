@@ -3,7 +3,7 @@ public import Foundation
 public import MCP
 import Observation
 public import Persistence
-import Workspace
+package import Workspace
 
 /// The app's live sessions (ADR-0026). Windows select an owner; closing a window never ends a session.
 @MainActor @Observable
@@ -256,7 +256,7 @@ public final class SessionManager {
     public enum MergeCheck: Equatable, Sendable {
         /// Files changed from the merge base, uncommitted ones included, and the commits on the session branch.
         /// `pushRemote` is where the base branch's upstream lives, so the merge can push it (ADR-0045).
-        case ready(baseBranch: String, files: Int, commits: Int, pushRemote: String? = nil)
+        case ready(baseBranch: String, files: Int, commits: Int, paths: [String], pushRemote: String? = nil)
         case blocked(String)
     }
 
@@ -324,9 +324,9 @@ public final class SessionManager {
         let (worktree, outcome) = try await removableWorktree(session)
         guard outcome == nil else { throw DiscardError.alreadyRemoved }
         switch try await SessionWorkspace.mergeCheck(of: worktree, into: base, baseRevision: session.baseRevision) {
-        case .ready(let files, let commits):
+        case .ready(let files, let commits, let paths):
             let remote = await SessionWorkspace.pushRemote(of: base, in: worktree.projectDirectory)
-            return .ready(baseBranch: base, files: files, commits: commits, pushRemote: remote)
+            return .ready(baseBranch: base, files: files, commits: commits, paths: paths, pushRemote: remote)
         case .blocked(let blocker): return .blocked(blocker.explanation)
         }
     }
@@ -338,7 +338,8 @@ public final class SessionManager {
     @discardableResult public func merge(
         _ session: SessionRecord,
         message: String,
-        push: Bool = false
+        push: Bool = false,
+        expectedPaths: [String]? = nil
     ) async throws -> String {
         let id = session.id
         guard let base = session.baseBranch else {
@@ -359,7 +360,8 @@ public final class SessionManager {
                     into: base,
                     baseRevision: session.baseRevision,
                     message: message,
-                    environment: values
+                    environment: values,
+                    expectedPaths: expectedPaths
                 )
             } catch let failure as SessionWorkspace.MergeFailure {
                 throw MergeError(failure)
@@ -419,7 +421,13 @@ public final class SessionManager {
         return working != root && !working.hasPrefix(root + "/")
     }
 
-    func worktree(of session: SessionRecord, project: ProjectRecord) -> SessionWorkspace.Worktree? {
+    /// A session can start before its project appears in the window's sidebar snapshot.
+    package func worktreeForFiles(_ session: SessionRecord) async -> SessionWorkspace.Worktree? {
+        guard let project = try? await library.project(id: session.projectID) else { return nil }
+        return worktree(of: session, project: project)
+    }
+
+    package func worktree(of session: SessionRecord, project: ProjectRecord) -> SessionWorkspace.Worktree? {
         SessionWorkspace.Worktree(
             projectDirectory: URL(filePath: project.rootPath, directoryHint: .isDirectory),
             workingDirectory: URL(filePath: session.workingDirectory, directoryHint: .isDirectory),

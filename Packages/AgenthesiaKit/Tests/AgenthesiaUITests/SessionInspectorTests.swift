@@ -48,7 +48,7 @@ import Testing
         await owner.startup?.value
         await model.refresh()
         let record = try #require(owner.controller?.session)
-        await model.files.attach(record)
+        await model.attachSessionFiles()
         return Fixture(directory: directory, model: model, record: record)
     }
 

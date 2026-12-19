@@ -54,12 +54,18 @@ struct SessionReviewDetail: View {
         }
         .task(id: Selection(path: review.selectedPath, revision: review.revision)) { await review.loadSelection() }
         .task(id: review.document) { await render() }
+        .onDisappear { review.renderedDocument = nil }
     }
 
     private func render() async {
-        guard let document = review.document else { return }
+        guard let document = review.document else {
+            diff = nil
+            review.renderedDocument = nil
+            return
+        }
         let rendered = await RenderedDiff.make(document)
         guard !Task.isCancelled else { return }
         diff = rendered
+        review.renderedDocument = document
     }
 }

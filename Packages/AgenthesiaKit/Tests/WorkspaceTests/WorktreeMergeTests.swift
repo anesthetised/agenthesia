@@ -71,8 +71,19 @@ import Testing
         try write("changed", to: "file", in: working)
         try await SessionWorkspace.git(["rm", "-q", "b"], in: working)
         try write("new", to: "dir/untracked", in: working)
+        // A newly staged commit containing another path must fail the final check, even if the
+        // working tree was already checked before the intermediate commit.
+        let tip = try await head(working)
+        await #expect(throws: SessionWorkspace.MergeFailure.self) {
+            try await Task.detached {
+                try SessionWorkspace.validateMergePaths(of: tip, into: "main", expected: ["a"], in: working)
+            }.value
+        }
         // `b` was added and removed again: `a`, `file` and the untracked file remain.
-        #expect(try await SessionWorkspace.mergeCheck(of: worktree, into: "main") == .ready(files: 3, commits: 2))
+        #expect(
+            try await SessionWorkspace.mergeCheck(of: worktree, into: "main")
+                == .ready(files: 3, commits: 2, paths: ["a", "dir/untracked", "file"])
+        )
 
         let commit = try await SessionWorkspace.merge(worktree, into: "main", message: "Session work\n\nDetails")
         #expect(try await head(fixture.repo) == commit)

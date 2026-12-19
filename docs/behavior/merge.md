@@ -10,7 +10,8 @@ in the project folder`, and the review's header reads `Changes since the session
 
 Merge is disabled with the help text `No changes to merge` when the session's changed-file list is current, loaded
 without an error and empty, in the inspector, the review pane and the Session menu. While the list loads or failed, the
-sheet itself decides.
+sheet itself decides. A nested worktree always uses the sheet check because the inspector covers only
+the selected folder.
 
 ## The sheet
 
@@ -20,6 +21,9 @@ sheet itself decides.
 - Ready, it says what happens, `2 changed files and 1 commit become one commit on main. Uncommitted changes are
   included.`, then the commit message (the agent's title or the first prompt line; Return adds a line) and Cancel /
   Merge. While merging the buttons are disabled and the sheet reads `Merging…`.
+- For a nested worktree the sheet lists all paths outside the session folder under `Includes changes outside
+  <folder>`. Review shows their diffs. The merge checks the path list again, including after staging. If it
+  changed, reopen Merge to confirm the new list. Content changes at an unchanged path do not trigger this check.
 - A conflict or a refused commit keeps the sheet open with the failure; the checkout is restored.
 
 ## Push after merge
@@ -68,6 +72,8 @@ pane's footer and in the Session menu.
   not touched.` when the session branch has a remote upstream ([sidebar.md](sidebar.md#row-actions)).
 
 ## Changes
+
+- 2026-12-19, #446: list outside paths and check the confirmed set against the commit being squashed.
 
 - 2026-11-19, #388: Merge disabled with `No changes to merge` moved here from ARCHITECTURE.md.
 - 2026-11-09, #229: Merge is disabled for a session in the project folder, and Open Pull Request… absent.

@@ -802,7 +802,12 @@ ends the review. `RootView` owns the shared merge sheet.
 
 `SessionWorkspace.review` compares the working tree with `merge-base refs/heads/<baseBranch> HEAD`
 ([ADR-0032](adr/0032-worktree-merge-and-discard.md)), including staged, unstaged and nonignored untracked files.
-It retains rename sources, scopes paths to the selected directory and fails explicitly for a missing named branch.
+It retains rename sources and fails explicitly for a missing named branch. For a managed nested worktree,
+`SessionWindowModel.attachSessionFiles` resolves the project independently of sidebar refresh. The watcher and
+read-only comparison cover the validated worktree, grouping outside paths separately. Browsing, Changed and agent
+access keep their own roots. Ask Agent translates paths back to the working folder. The merge sheet uses the same
+Git path comparison, including both endpoints of renames. Merge checks the accepted path set before staging and
+against the resulting immutable commit, then squashes that commit by SHA.
 With no base branch (including project-folder sessions) or while that branch lacks the starting commit
 ([ADR-0047](adr/0047-worktrees-from-the-fetched-upstream.md)), it uses `baseRevision`, falling back to HEAD for
 legacy sessions with neither. `SessionReview.refresh` computes optional `SessionWorkspace.changeStats` against
@@ -824,7 +829,8 @@ rendered off the main actor in 0.16–0.4 s, displayed in 30–50 ms and laid ou
 (`ReviewDiffTests` on a loaded machine).
 
 `SessionWindowModel` keeps `ViewedMarks` per session in memory, outside the event log and merge eligibility.
-`toggleViewed` records a path's status, size and modification time (`lstat` semantics).
+`toggleViewed` records status, size and modification time. A held selection, a pending replacement render or a
+different fingerprint at mark time prevents marking the unseen revision and advancing.
 `markSelectedViewedAndAdvance` uses `nextUnviewed`. Refresh reads marked paths' fingerprints off the main actor
 and `keep(matching:)` drops missing or changed entries.
 
@@ -893,7 +899,8 @@ with the work ([ADR-0039](adr/0039-t3-style-window-layout.md), amendment). `Plan
 `PlanProgress` (Core, pure) counts the completed entries and picks the first in progress, reduced to one line like a
 sidebar reason; the working line and the Working row's reason read it. `TranscriptState` clears `plan` when a turn
 starts, so the plan is always the current or the last turn's. The Changes section reads `SessionFiles.changeStats`;
-`SessionFiles.hasNoChanges` gates [Merge](behavior/merge.md) across the inspector, menu and review. `WatchErrorNotice` shows
+A nested worktree always asks Git about [Merge](behavior/merge.md) because siblings may have changed.
+At the worktree root `SessionFiles.hasNoChanges` gates the command. `WatchErrorNotice` shows
 with `SessionFiles.watchError`. The Workspace block's Show in Finder and Open in Editor go through `EditorHandoff`
 with an empty path, and the Agent section's Context and Cost come from `ContextUsage`.
 

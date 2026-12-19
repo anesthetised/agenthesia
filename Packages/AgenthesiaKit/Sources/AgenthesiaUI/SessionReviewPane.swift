@@ -1,5 +1,6 @@
 import AgenthesiaCore
 import SwiftUI
+import Workspace
 
 /// The review in the file pane's slot (ADR-0041): what is compared, a native file list and the selected file's
 /// diff. The same file invalidations refresh the list and the diff.
@@ -62,20 +63,32 @@ struct SessionReviewPane: View {
 
     private var fileList: some View {
         List(selection: $review.selectedPath) {
-            ForEach(review.changes) { change in
-                ReviewFileRow(
-                    change: change,
-                    lines: review.stats.files[change.path],
-                    isBinary: review.stats.binary.contains(change.path),
-                    isViewed: review.viewed.isViewed(change.path)
-                ) { review.toggleViewed(change.path) }
-                .tag(change.path)
+            if let folder = review.subdirectory {
+                let inside = review.changes.prefix { !review.isOutside($0) }
+                let outside = review.changes.dropFirst(inside.count)
+                if !inside.isEmpty { Section(folder) { rows(inside) } }
+                if !outside.isEmpty { Section("Outside \(folder)") { rows(outside) } }
+            } else {
+                rows(review.changes[...])
             }
         }
         .accessibilityLabel("Changed files")
         // ponytail: estimated row heights, plus the list's top and bottom insets; a list of renames is cut a little
         // early, measure rows if that matters.
-        .frame(height: min(CGFloat(review.changes.count) * 38 + 22, height / 3))
+        .frame(height: min(CGFloat(review.changes.count) * 38 + (review.subdirectory == nil ? 22 : 76), height / 3))
+    }
+
+    private func rows(_ changes: ArraySlice<SessionWorkspace.Review.Change>) -> some View {
+        ForEach(changes) { change in
+            ReviewFileRow(
+                change: change,
+                lines: review.stats.files[change.path],
+                isBinary: review.stats.binary.contains(change.path),
+                isViewed: review.viewed.isViewed(change.path),
+                canToggleViewed: review.canToggleViewed(change.path)
+            ) { review.toggleViewed(change.path) }
+            .tag(change.path)
+        }
     }
 
     private func close() { model.showingReview = false }

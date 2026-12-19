@@ -51,53 +51,62 @@ extension SessionWorkspace {
                                 in: directory
                             )
                         }
-                        let output: Data = try gitOutput(
-                            [
-                                "diff", "--name-status", "-z", "-M", "--relative", "--no-ext-diff", "--no-textconv",
-                                revision, "--", ".",
-                            ],
-                            in: directory
-                        )
-                        let fields = output.split(separator: 0)
-                        var changes: [Review.Change] = []
-                        var index = 0
-                        while index < fields.count {
-                            let status = String(decoding: fields[index], as: UTF8.self).first
-                            let renamed = status == "R"
-                            let count = renamed ? 3 : 2
-                            guard index + count <= fields.count else {
-                                throw WorkspaceError(message: "Git returned an incomplete change list.")
-                            }
-                            defer { index += count }
-                            guard let path = reviewPath(fields[index + count - 1]) else { continue }
-                            let previous = renamed ? reviewPath(fields[index + 1]) : nil
-                            if renamed && previous == nil { continue }
-                            let kind: Review.Change.Status
-                            switch status {
-                            case "A": kind = .added
-                            case "D": kind = .deleted
-                            case "R": kind = .renamed
-                            case "T": kind = .typeChanged
-                            default: kind = .modified
-                            }
-                            changes.append(.init(path: path, previousPath: previous, status: kind))
-                        }
-                        let untracked: Data = try gitOutput(
-                            ["ls-files", "--others", "--exclude-standard", "-z", "--", "."],
-                            in: directory
-                        )
-                        for field in untracked.split(separator: 0) {
-                            if let path = reviewPath(field) {
-                                changes.append(.init(path: path, previousPath: nil, status: .untracked))
-                            }
-                        }
-                        return Review(baseRevision: revision, changes: changes.sorted { $0.path < $1.path })
+                        let changes = try reviewChanges(in: directory, revision: revision)
+                        return Review(baseRevision: revision, changes: changes)
                     }
                 )
             }
         }
         try Task.checkCancellation()
         return review
+    }
+
+    /// One comparison for Review and the merge confirmation, including both sides of renames.
+    static func reviewChanges(in directory: URL, revision: String) throws -> [Review.Change] {
+        let output: Data = try gitOutput(
+            [
+                "diff", "--name-status", "-z", "-M", "--relative", "--no-ext-diff", "--no-textconv",
+                revision, "--", ".",
+            ],
+            in: directory
+        )
+        let fields = output.split(separator: 0)
+        var changes: [Review.Change] = []
+        var index = 0
+        while index < fields.count {
+            let status = String(decoding: fields[index], as: UTF8.self).first
+            let renamed = status == "R"
+            let count = renamed ? 3 : 2
+            guard index + count <= fields.count else {
+                throw WorkspaceError(message: "Git returned an incomplete change list.")
+            }
+            defer { index += count }
+            let path = try reviewPath(fields[index + count - 1])
+            let previous = renamed ? try reviewPath(fields[index + 1]) : nil
+            let kind: Review.Change.Status
+            switch status {
+            case "A": kind = .added
+            case "D": kind = .deleted
+            case "R": kind = .renamed
+            case "T": kind = .typeChanged
+            default: kind = .modified
+            }
+            changes.append(.init(path: path, previousPath: previous, status: kind))
+        }
+        let untracked: Data = try gitOutput(
+            ["ls-files", "--others", "--exclude-standard", "-z", "--", "."],
+            in: directory
+        )
+        // Removing a file from the index alone leaves a deletion and an untracked file at the same path.
+        // Compare the base blob with the working copy once, as it will be staged by Merge.
+        var newPaths = try Set(untracked.split(separator: 0).map(reviewPath))
+        for index in changes.indices where newPaths.remove(changes[index].path) != nil {
+            if changes[index].status == .deleted {
+                changes[index] = .init(path: changes[index].path, previousPath: nil, status: .modified)
+            }
+        }
+        changes += newPaths.map { .init(path: $0, previousPath: nil, status: .untracked) }
+        return changes.sorted { $0.path < $1.path }
     }
 
     /// Reads one immutable Git blob after checking its size; never materializes an oversized object.
@@ -107,7 +116,8 @@ extension SessionWorkspace {
         revision: String,
         maximumBytes: Int
     ) async throws -> Data {
-        guard reviewPath(Data(path.utf8)) != nil,
+        _ = try reviewPath(Data(path.utf8))
+        guard
             [40, 64].contains(revision.utf8.count),
             revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
         else { throw WorkspaceError(message: "The review file path or revision is invalid.") }
@@ -122,10 +132,10 @@ extension SessionWorkspace {
         return try await gitOutput(["cat-file", "blob", object], in: directory)
     }
 
-    private static func reviewPath(_ data: Data.SubSequence) -> String? {
+    static func reviewPath(_ data: Data.SubSequence) throws -> String {
         guard let path = String(data: data, encoding: .utf8), !path.isEmpty, !path.hasPrefix("/"),
             !path.utf8.contains(0), !path.split(separator: "/").contains("..")
-        else { return nil }
+        else { throw WorkspaceError(message: "A changed file has a path that cannot be displayed.") }
         return path
     }
 }

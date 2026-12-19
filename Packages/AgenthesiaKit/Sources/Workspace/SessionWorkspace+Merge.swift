@@ -45,7 +45,7 @@ extension SessionWorkspace {
 
     public enum MergeCheck: Equatable, Sendable {
         /// Files changed from the merge base, uncommitted and untracked ones included, and the session's commits.
-        case ready(files: Int, commits: Int)
+        case ready(files: Int, commits: Int, paths: [String])
         case blocked(MergeBlocker)
     }
 
@@ -78,12 +78,17 @@ extension SessionWorkspace {
         into baseBranch: String?,
         baseRevision: String? = nil,
         message: String,
-        environment: [String: String]? = nil
+        environment: [String: String]? = nil,
+        expectedPaths: [String]? = nil
     ) async throws -> String {
         guard let baseBranch else { throw MergeFailure.blocked(.noBaseBranch) }
         return try await blocking {
-            if case .blocked(let blocker) = try check(worktree, baseBranch, baseRevision) {
-                throw MergeFailure.blocked(blocker)
+            switch try check(worktree, baseBranch, baseRevision) {
+            case .blocked(let blocker): throw MergeFailure.blocked(blocker)
+            case .ready(_, _, let paths):
+                if let expectedPaths, paths != expectedPaths {
+                    throw MergeFailure.failed("The file list changed. Reopen Merge to review it before merging.")
+                }
             }
             let project = worktree.projectDirectory
             // Written before anything changes, so a failed write cannot strand a squash in the checkout.
@@ -103,8 +108,13 @@ extension SessionWorkspace {
                     environment: environment
                 )
             }
+            // The worktree can change during staging. Check the resulting immutable commit and squash that SHA.
+            let tip = try git(["rev-parse", "--verify", "refs/heads/\(worktree.branch)"], in: project)
+            if let expectedPaths {
+                try validateMergePaths(of: tip, into: baseBranch, expected: expectedPaths, in: project)
+            }
             do {
-                try git(["merge", "--squash", "--quiet", worktree.branch], in: project, environment: environment)
+                try git(["merge", "--squash", "--quiet", tip], in: project, environment: environment)
             } catch let error as WorkspaceError {
                 let unmerged =
                     (try? gitOutput(["diff", "--name-only", "--diff-filter=U", "-z"], in: project)) ?? Data()
@@ -164,12 +174,21 @@ extension SessionWorkspace {
             return .blocked(.unresolvedConflicts)
         }
         let mergeBase = try git(["merge-base", ref, branch], in: project)
-        let changed = try gitOutput(["diff", "--name-only", "-z", "-M", mergeBase], in: worktree.directory)
-        let untracked = try gitOutput(["ls-files", "--others", "--exclude-standard", "-z"], in: worktree.directory)
-        let files = changed.split(separator: 0).count + untracked.split(separator: 0).count
-        guard files > 0 else { return .blocked(.nothingToMerge) }
+        let changes = try reviewChanges(in: worktree.directory, revision: mergeBase)
+        guard !changes.isEmpty else { return .blocked(.nothingToMerge) }
+        let paths = Array(Set(changes.map(\.path) + changes.compactMap(\.previousPath))).sorted()
         let commits = Int(try git(["rev-list", "--count", "\(ref)..\(branch)"], in: project)) ?? 0
-        return .ready(files: files, commits: commits)
+        return .ready(files: changes.count, commits: commits, paths: paths)
+    }
+
+    static func validateMergePaths(of commit: String, into base: String, expected: [String], in project: URL) throws {
+        let mergeBase = try git(["merge-base", "refs/heads/\(base)", commit], in: project)
+        // Without rename detection both endpoints are included, as in the sheet's path set.
+        let output = try gitOutput(["diff", "--name-only", "--no-renames", "-z", mergeBase, commit], in: project)
+        let actual = try output.split(separator: 0).map(reviewPath).sorted()
+        guard actual == expected else {
+            throw MergeFailure.failed("The file list changed. Reopen Merge to review it before merging.")
+        }
     }
 
     /// Whether `ref` contains `revision`; false for an unknown revision too. Blocks the calling thread.

@@ -5,6 +5,7 @@ public import AppKit
 import Observation
 import Persistence
 import SwiftUI
+import Workspace
 import os
 
 /// A window's selection and view state; live sessions belong to the app's `SessionManager` (ADR-0026).
@@ -144,21 +145,22 @@ import os
             return
         }
         guard canReview, let session = displayed?.session, let root = files.root else { return }
-        if review?.id != session.id {
+        if review?.id != session.id || review?.subdirectory != displayedWorktree?.subdirectory {
             let viewed = viewedMarks[session.id] ?? ViewedMarks()
             viewedMarks[session.id] = viewed
             review = SessionReview(
                 session: session,
                 root: root,
                 viewed: viewed,
-                inProjectFolder: displaysProjectFolderSession
+                inProjectFolder: displaysProjectFolderSession,
+                worktree: displayedWorktree
             )
         }
         showingReview = true
     }
 
     /// ⌥⌘V needs the review pane and a selected file.
-    var canMarkViewed: Bool { isReviewShown && review?.selectedPath != nil }
+    var canMarkViewed: Bool { isReviewShown && review?.selectedPath != nil && review?.isShowingPreviousVersion == false }
 
     /// ⌥⌘V: marks the selected file viewed and moves to the next unviewed one.
     func markViewedAndAdvance() { review?.markSelectedViewedAndAdvance() }
@@ -506,7 +508,27 @@ import os
             && sessions.canDiscard(session, project: projects.first { $0.id == session.projectID })
     }
     /// The displayed session's file list is loaded and empty; while it loads or failed, the merge sheet decides.
-    private var hasNoChanges: Bool { files.sessionID == displayed?.session.id && files.hasNoChanges }
+    private var hasNoChanges: Bool {
+        // The inspector knows only the selected directory. A sibling may still be part of the merge.
+        files.sessionID == displayed?.session.id && files.hasNoChanges && displayedWorktree?.subdirectory == nil
+    }
+
+    func attachSessionFiles() async {
+        guard let session = filesSession else {
+            files.close()
+            return
+        }
+        let worktree = await sessions.worktreeForFiles(session)
+        guard !Task.isCancelled, session.id == filesSession?.id else { return }
+        await files.attach(session, worktree: worktree)
+    }
+
+    var displayedWorktree: SessionWorkspace.Worktree? {
+        guard let session = displayed?.session else { return nil }
+        if files.sessionID == session.id, let worktree = files.worktree { return worktree }
+        guard let project = projects.first(where: { $0.id == session.projectID }) else { return nil }
+        return sessions.worktree(of: session, project: project)
+    }
     /// Why Merge is disabled when nothing else is in the way.
     var mergeHelp: String? {
         if displaysProjectFolderSession { return Self.projectFolderHelp }
@@ -831,7 +853,9 @@ import os
     /// Opens the merge sheet for the displayed session, then asks Git what blocks the merge.
     func requestMerge() async {
         guard canMerge, let displayed else { return }
-        let request = MergeRequest(session: displayed.session, message: displayed.transcript.mergeMessage)
+        let request = MergeRequest(
+            session: displayed.session, message: displayed.transcript.mergeMessage, subdirectory: displayedWorktree?.subdirectory
+        )
         merge = request
         do { request.check = try await sessions.mergeCheck(request.session) } catch {
             request.check = .blocked(error.localizedDescription)
@@ -848,7 +872,9 @@ import os
         let shown = displayed?.session.id == id || owner?.sessionID == id
         var committed: SessionManager.MergeError?
         do {
-            try await sessions.merge(request.session, message: request.message, push: request.pushes)
+            try await sessions.merge(
+                request.session, message: request.message, push: request.pushes, expectedPaths: request.paths
+            )
         } catch let error as SessionManager.MergeError {
             switch error {
             case .worktreeKept, .notRecorded, .notPushed: committed = error

@@ -14,8 +14,8 @@ public import Workspace
     /// The session works in the project folder (ADR-0043): the review compares with its start, not the merge base
     /// with its branch, which is the checkout itself.
     public let inProjectFolder: Bool
-    private var snapshot: SessionWorkspace.Review?
-    public var changes: [SessionWorkspace.Review.Change] { snapshot?.changes ?? [] }
+    private var comparisonRevision: String?
+    public private(set) var changes: [SessionWorkspace.Review.Change] = []
     /// Line counts against the review's own merge base; a path without an entry has none to show.
     public private(set) var stats = ChangeStats()
     /// Shared with the window, so the marks outlive this review (ADR-0041).
@@ -31,13 +31,34 @@ public import Workspace
     }
     /// What a refresh read while a selection held the shown diff: `File changed · Show latest`.
     public var isHolding: Bool { held != nil }
+    /// The view keeps displaying its last rendered diff until the replacement finishes rendering.
+    public var renderedDocument: Document?
+    public var isShowingPreviousVersion: Bool {
+        isHolding || (renderedDocument != nil && renderedDocument != document)
+    }
     private var held: (document: Document?, error: String?)?
     /// A refresh can change contents without changing the selected path or base revision.
     public private(set) var revision = UUID()
     private let root: URL
+    public let subdirectory: String?
+
+    /// Paths in the list are repository-relative for a nested worktree. Quotes use the agent's working folder.
+    public func quotePath(_ path: String) -> String {
+        guard let subdirectory else { return path }
+        if path.hasPrefix(subdirectory + "/") { return String(path.dropFirst(subdirectory.count + 1)) }
+        return String(repeating: "../", count: subdirectory.split(separator: "/").count) + path
+    }
+
+    public func isOutside(_ change: SessionWorkspace.Review.Change) -> Bool {
+        guard let subdirectory else { return false }
+        let prefix = subdirectory + "/"
+        return !change.path.hasPrefix(prefix) || change.previousPath.map { !$0.hasPrefix(prefix) } == true
+    }
     private let baseRevision: String?
     private var refreshToken = UUID()
     private var readToken = UUID()
+    /// Captured before reading. A write racing the read or the next refresh must not mark an unseen version.
+    private var loadedFingerprint: ViewedMarks.Fingerprint?
 
     public struct Document: Equatable, Sendable {
         public let path: String
@@ -50,11 +71,22 @@ public import Workspace
         session: SessionRecord,
         root: URL,
         viewed: ViewedMarks = ViewedMarks(),
-        inProjectFolder: Bool = false
+        inProjectFolder: Bool = false,
+        worktree: SessionWorkspace.Worktree? = nil
     ) {
         id = session.id
         self.viewed = viewed
-        self.root = root
+        // SessionFiles uses realpath. Foundation may retain a /var alias for the same worktree.
+        if let worktree, let folder = worktree.subdirectory, !inProjectFolder,
+            let base = ScopedFileAccess(roots: [worktree.directory]).roots.first,
+            base.appending(path: folder).path == root.path
+        {
+            self.root = base
+            subdirectory = folder
+        } else {
+            self.root = root
+            subdirectory = nil
+        }
         self.inProjectFolder = inProjectFolder
         baseBranch = inProjectFolder ? nil : session.baseBranch
         baseRevision = session.baseRevision
@@ -69,7 +101,7 @@ public import Workspace
     public func refresh() async {
         let token = UUID()
         refreshToken = token
-        isLoading = snapshot == nil
+        isLoading = comparisonRevision == nil
         defer { if refreshToken == token { isLoading = false } }
         do {
             try await checkRoot()
@@ -93,7 +125,12 @@ public import Workspace
             }
             try await checkRoot()
             guard refreshToken == token else { return }
-            snapshot = updated
+            comparisonRevision = updated.baseRevision
+            // Keyboard advance follows the two sections, including renames crossing the folder boundary.
+            changes =
+                subdirectory == nil
+                ? updated.changes
+                : updated.changes.filter { !isOutside($0) } + updated.changes.filter { isOutside($0) }
             stats = counted ?? ChangeStats()
             viewed.keep(matching: current)
             error = nil
@@ -104,7 +141,8 @@ public import Workspace
             revision = UUID()
         } catch {
             guard refreshToken == token, !Task.isCancelled else { return }
-            snapshot = nil
+            comparisonRevision = nil
+            changes = []
             stats = ChangeStats()
             selectedPath = nil
             document = nil
@@ -117,7 +155,7 @@ public import Workspace
     public func loadSelection() async {
         let token = UUID()
         readToken = token
-        guard let snapshot, let change = changes.first(where: { $0.path == selectedPath }) else {
+        guard let comparisonRevision, let change = changes.first(where: { $0.path == selectedPath }) else {
             show(nil, error: nil)
             return
         }
@@ -131,7 +169,7 @@ public import Workspace
                 let data = try await SessionWorkspace.reviewContents(
                     in: root,
                     path: change.previousPath ?? change.path,
-                    revision: snapshot.baseRevision,
+                    revision: comparisonRevision,
                     maximumBytes: SessionFileDocument.maximumBytes
                 )
                 guard !data.contains(0), let text = String(data: data, encoding: .utf8) else {
@@ -139,6 +177,7 @@ public import Workspace
                 }
                 old = text
             }
+            let fingerprint = ViewedMarks.Fingerprint.read(change, in: root)
             let new: String
             if change.status == .deleted {
                 new = ""
@@ -147,6 +186,7 @@ public import Workspace
             }
             try await checkRoot()
             guard readToken == token, selectedPath == change.path, self.revision == revision else { return }
+            loadedFingerprint = fingerprint
             show(Document(path: change.path, old: old, new: new), error: nil)
         } catch {
             guard readToken == token, !Task.isCancelled, selectedPath == change.path, self.revision == revision else {
@@ -167,20 +207,30 @@ public import Workspace
     /// The footer's `2 of 5 viewed`.
     public var viewedSummary: String { "\(viewedCount) of \(changes.count) viewed" }
 
+    /// The highlighted lines still belong to an earlier revision. Other rows remain actionable.
+    public func canToggleViewed(_ path: String) -> Bool {
+        !isShowingPreviousVersion || (document?.path != path && renderedDocument?.path != path) || viewed.isViewed(path)
+    }
+
     /// Marks or unmarks a file, remembering what it looks like now.
     public func toggleViewed(_ path: String) {
         guard let change = changes.first(where: { $0.path == path }) else { return }
         if viewed.isViewed(path) {
             viewed.unmark(path)
         } else {
-            viewed.mark(path, as: .read(change, in: root))
+            guard canToggleViewed(path) else { return }
+            let fingerprint = ViewedMarks.Fingerprint.read(change, in: root)
+            guard document?.path != path || loadedFingerprint == fingerprint else { return }
+            viewed.mark(path, as: fingerprint)
         }
     }
 
     /// ⌥⌘V: marks the selected file and selects the next unviewed one, if any.
     public func markSelectedViewedAndAdvance() {
         guard let path = selectedPath, changes.contains(where: { $0.path == path }) else { return }
+        guard !isShowingPreviousVersion else { return }
         if !viewed.isViewed(path) { toggleViewed(path) }
+        guard viewed.isViewed(path) else { return }
         if let next = viewed.nextUnviewed(after: path, in: changes) { selectedPath = next }
     }
 

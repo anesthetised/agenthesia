@@ -107,6 +107,56 @@ import Testing
         #expect(review.document?.new == "four\n" && !review.isHolding)
     }
 
+    @Test func anEditCannotMarkOrSkipARevisionThatHasNotBeenShown() async throws {
+        let fixture = try await SessionReviewFixture()
+        defer { fixture.remove() }
+        try fixture.write("base\n", "a")
+        try await fixture.commit()
+        try fixture.write("draft\n", "a")
+        try fixture.write("other\n", "b")
+        let review = SessionReview(session: fixture.session, root: fixture.root)
+        await review.refresh()
+        await review.loadSelection()
+        review.hasSelection = true
+        try fixture.write("revised again\n", "a")
+        // Even before a filesystem event reaches Review, the new version cannot receive the mark.
+        review.markSelectedViewedAndAdvance()
+        #expect(review.viewedCount == 0 && review.selectedPath == "a")
+        await review.refresh()
+        await review.loadSelection()
+        #expect(review.isHolding && review.document?.new == "draft\n")
+        #expect(!review.canToggleViewed("a") && review.canToggleViewed("b"))
+        review.toggleViewed("a")
+        review.markSelectedViewedAndAdvance()
+        #expect(review.viewedCount == 0 && review.selectedPath == "a")
+        review.renderedDocument = review.document
+        review.showLatest()
+        // The new document is available but its diff has not yet been rendered.
+        review.markSelectedViewedAndAdvance()
+        #expect(!review.canToggleViewed("a") && review.selectedPath == "a")
+        review.renderedDocument = review.document
+        #expect(review.document?.new == "revised again\n" && review.viewedCount == 0)
+        review.markSelectedViewedAndAdvance()
+        #expect(review.viewed.isViewed("a") && review.selectedPath == "b")
+    }
+
+    @Test func aTrackedFileRemovedOnlyFromTheIndexHasOneReviewRow() async throws {
+        let fixture = try await SessionReviewFixture()
+        defer { fixture.remove() }
+        try fixture.write("base\n", "a")
+        try await fixture.commit()
+        try fixture.write("edited\n", "a")
+        try await fixture.git(["rm", "--cached", "a"])
+        let review = SessionReview(session: fixture.session, root: fixture.root)
+        await review.refresh()
+        #expect(review.changes.map(\.path) == ["a"])
+        await review.loadSelection()
+        #expect(review.document?.old == "base\n" && review.document?.new == "edited\n")
+        review.toggleViewed("a")
+        await review.refresh()
+        #expect(review.viewedCount == 1)
+    }
+
     @Test func aHeldFileThatLeavesTheListStaysUntilShowLatest() async throws {
         let fixture = try await SessionReviewFixture()
         defer { fixture.remove() }

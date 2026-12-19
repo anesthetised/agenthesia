@@ -62,6 +62,11 @@ CI builds with Xcode 27.2 on the `xcode-27` image only, and the app requires mac
 
 ## Next steps
 
+**#446 (review and merge).** A temporary nested Git fixture with MockAgent covers outside-only changes,
+mixed paths, refusal after a same-count replacement and the final squash. Selected-text tests cover a held
+diff, the render interval and a file removed from the index. The live nested sheet and VoiceOver still need
+verification.
+
 **#444 (permission context).** Offscreen requests and replay now follow late operation details until resolution.
 Only complete explicit commands without a diff offer one-time approval on Overview. The session keeps all choices.
 Swift Testing covers pending updates, replay, Copy, options and arming. System notification delivery and VoiceOver

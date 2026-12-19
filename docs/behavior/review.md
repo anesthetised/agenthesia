@@ -20,6 +20,10 @@ a request or ask the agent about selected lines ([ADR-0041](../adr/0041-review-p
   reason and offers `Refresh Files`.
 - The pane starts with `Checking changes…`. An empty list reads `No changes`. A failed comparison shows
   `Cannot Review Changes` and the reason, for example a missing base branch.
+- When a worktree session starts in a subfolder, the list covers the whole worktree. The selected folder
+  comes first, then `Outside <folder>`. A rename with either endpoint outside appears in the second group.
+  Paths in the list are repository-relative. Ask Agent uses paths relative to the agent's working folder.
+  Quick Open and the inspector's Changed list keep their original scope.
 - The list takes at most a third of the pane's height. Each row shows the path, status, previous path for a
   rename, line counts when available or `binary`, and a viewed mark. Counts use the review's comparison, so
   they can differ from the inspector's. The first file is selected initially. ↑ and ↓ move through the list.
@@ -38,6 +42,9 @@ a request or ask the agent about selected lines ([ADR-0041](../adr/0041-review-p
 - The circle in a row marks or unmarks that file. Session → `Mark Viewed and Go to Next` (⌥⌘V) needs a selected
   file in review. It marks that file and moves to the next unviewed file, wrapping around. With none left it
   stays put. The footer counts marks, for example `2 of 5 viewed`.
+- While an earlier diff is held, that file cannot be marked viewed. ⌥⌘V stays on the file. `Show latest`
+  reveals the replacement without marking it. The mark becomes available once the new diff is rendered.
+  Quoting the earlier selection remains available.
 - A file loses its mark when it leaves the list or its status, size or modification time changes, even on a
   `touch`. Marks belong to this window and session. They survive hiding review and switching sessions, and clear
   on merge, window close or relaunch. They never block Merge.
@@ -55,5 +62,7 @@ a request or ask the agent about selected lines ([ADR-0041](../adr/0041-review-p
   a queued message the quote goes into that message. Nothing is sent automatically.
 
 ## Changes
+
+- 2026-12-19, #446: review the full managed worktree and keep Viewed on the rendered revision.
 
 - 2026-12-12, #388: documented the review pane, viewed marks and Ask Agent from the code and ADR-0041.

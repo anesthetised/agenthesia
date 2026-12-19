@@ -10,6 +10,8 @@ extension SessionWorkspace {
         public let projectDirectory: URL
         public let directory: URL
         public let branch: String
+        /// The session's working folder inside this worktree, nil at the repository root.
+        public let subdirectory: String?
 
         /// Nil unless `workingDirectory` is `<worktreesRoot>/<project directory name>/<session id>` or inside it,
         /// as `prepare` creates it, and `branch` is this session's (`isSessionBranch`). Non-Git sessions and sessions
@@ -34,6 +36,7 @@ extension SessionWorkspace {
             else { return nil }
             self.projectDirectory = projectDirectory
             directory = expected
+            subdirectory = working == expected.path ? nil : String(working.dropFirst(expected.path.count + 1))
             self.branch = branch
         }
     }

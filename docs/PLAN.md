@@ -62,6 +62,11 @@ CI builds with Xcode 27.2 on the `xcode-27` image only, and the app requires mac
 
 ## Next steps
 
+**#444 (permission context).** Offscreen requests and replay now follow late operation details until resolution.
+Only complete explicit commands without a diff offer one-time approval on Overview. The session keeps all choices.
+Swift Testing covers pending updates, replay, Copy, options and arming. System notification delivery and VoiceOver
+remain manual checks.
+
 Decided by the owner on 2026-11-10: fixes and measurement first; three lanes in parallel, one agent each in its own
 worktree; M16's verification after M20; M10 after M13.
 

@@ -56,8 +56,9 @@ bubble, the label being where it came from:
 
 - A permission request is a one-line record in the transcript, folded to its header (the outcome, then what was asked)
   with a `Details` disclosure. Expanded, it shows the call with its outcome, and for a shell call the whole command in a
-  code block below the title, while the request is waiting too (#375). A waiting request shows the command of its
-  call as it is now, which includes a `rawInput` that arrived after the request.
+  code block below the title (#375). While a request waits, its operation follows the tool call, including a command
+  or diff that arrives after the request. Details and Copy keep the operation recorded at the answer, even when the
+  agent later updates the same call or the user reopens the session.
 
 ## Interruptions and errors
 
@@ -224,6 +225,7 @@ the text; a selection here marks which message ⌘C or a keystroke acts on, not 
 
 ## Changes
 
+- 2026-12-19, #444: permission records keep the command and diff reported up to the answer.
 - 2026-11-19, #388: tool calls and groups, notices, Find and following the end moved here from ARCHITECTURE.md.
 - 2026-11-10, #375: an expanded permission record shows a shell call's whole command.
 - 2026-11-10, #341: a finished turn's work (calls, thoughts, permission records, earlier agent messages) folds into

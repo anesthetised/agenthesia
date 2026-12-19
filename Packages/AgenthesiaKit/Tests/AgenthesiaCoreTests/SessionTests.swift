@@ -1180,18 +1180,34 @@ extension SessionControllerTests {
         }
         let request = await pending(controller, count: 2)[1]
         #expect(PermissionCommand.of(request.toolCall) == "Bash")
-        // The agent sends the input after it asked.
+        // An Overview window has no display link publishing this session's transcript.
+        let sequence = controller.transcript.sequence
         let update = ACP.SessionUpdate.toolCallUpdate(.init(toolCallId: "run", rawInput: ["command": "ls -la"]))
         await controller.sessionUpdate(update, in: agentID, rawNotification: try rawUpdate(update, session: agentID))
-        controller.publishTranscript()
+        #expect(controller.transcript.sequence == sequence)
         let followed = try #require(controller.pendingPermissions.last)
         #expect(followed.id == request.id && PermissionCommand.of(followed.toolCall) == "ls -la")
         #expect(followed.toolCall.title == "Bash" && followed.toolCall.kind == .execute)
         #expect(controller.pendingPermissions.first == agentRequest)
         #expect(controller.answerPermission(request.id, with: "allow"))
         #expect(await answer.value == .selected("allow"))
+        // Reusing the call after the answer must not rewrite the operation the user approved.
+        let later = ACP.SessionUpdate.toolCallUpdate(.init(toolCallId: "run", rawInput: ["command": "pwd"]))
+        await controller.sessionUpdate(later, in: agentID, rawNotification: try rawUpdate(later, session: agentID))
+        let diff = ACP.ToolCallContent.diff(.init(path: "other.txt", oldText: nil, newText: "new"))
+        let edit = ACP.SessionUpdate.toolCallUpdate(
+            .init(toolCallId: agentRequest.toolCall.toolCallId, content: [diff])
+        )
+        await controller.sessionUpdate(edit, in: agentID, rawNotification: try rawUpdate(edit, session: agentID))
+        #expect(controller.pendingPermissions.first?.toolCall.content == [diff])
         #expect(controller.answerPermission(agentRequest.id, with: "reject"))
         try await turn.value
+        let rows = controller.transcript.items.compactMap(\.permission)
+        #expect(rows.first?.toolCall.content == [diff])
+        #expect(rows.last?.toolCall == followed.toolCall)
+        #expect(controller.transcript.toolCall("run")?.rawInput == ["command": "pwd"])
+        let replay = try await SessionController.restore(id: controller.session.id, store: fixture.store)
+        #expect(replay.transcript.items.compactMap(\.permission) == rows)
         await controller.close()
     }
 
@@ -1205,7 +1221,6 @@ extension SessionControllerTests {
         #expect(request.toolCall.kind == .execute && request.toolCall.rawInput == nil)
         let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while controller.pendingPermissions.first?.toolCall.rawInput == nil, ContinuousClock.now < deadline {
-            controller.publishTranscript()
             try await Task.sleep(for: .milliseconds(20))
         }
         let followed = try #require(controller.pendingPermissions.first)

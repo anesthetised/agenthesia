@@ -27,17 +27,17 @@ struct SessionCard: View {
             title = row.title
             project = row.project?.name
             isScratch = model.isScratch(row.project)
-            reason = model.reason(of: owner)
             activity = owner.activity
-            lastLine = owner.controller?.transcript.agentLastLine
-            lastActivity = row.lastActivity
-            turnStartedAt = owner.controller?.turnStartedAt
             session = owner.controller
             request = session?.pendingPermissions.first
+            // The operation has its own row below the summary. Do not repeat the tool title there.
+            reason = request == nil ? model.reason(of: owner) : nil
+            lastLine = request == nil ? session?.transcript.agentLastLine : nil
+            lastActivity = row.lastActivity
+            turnStartedAt = activity == .working ? session?.turnStartedAt : nil
         }
 
-        /// The plain rule (ADR-0046): Open leads only for a request with a diff or a command the card cuts; the card
-        /// itself opens the session.
+        /// Approval on a card requires the entire structured command and no diff.
         var choices: [PermissionChoice] { request.map { PermissionChoice.choices(for: $0) } ?? [] }
 
         /// The running turn's `Working 1m 12s`, as on the Working shelf (`SessionSidebar.shelfTime`); else the time of
@@ -75,7 +75,7 @@ struct SessionCard: View {
                 TimelineView(.everyMinute) { summary(now: $0.date) }
             }
             if let request = content.request, let session = content.session {
-                // A new identity per request, or per command, restarts arming.
+                // Changing the command or diff restarts arming.
                 BoardPermission(request: request, session: session, choices: content.choices, open: open)
                     .id(DockedPermission([request])?.identity)
             }
@@ -126,9 +126,7 @@ struct SessionCard: View {
     }
 }
 
-/// A pending permission on a card: the operation line, a command in up to four lines and the agent's options, without
-/// the diff or shortcuts (ADR-0046). Like the docked card, the buttons arm 400 ms after the request appears, since cards move when a session
-/// changes section.
+/// Only a command shown in full can be approved here. Keep the four-line preview for longer commands.
 private struct BoardPermission: View {
     let request: SessionController.PendingPermission
     let session: SessionController
@@ -143,7 +141,9 @@ private struct BoardPermission: View {
             if let docked = DockedPermission([request]) {
                 Label(docked.operation, systemImage: docked.symbol).fontWeight(.semibold).lineLimit(2)
                 if let command = docked.command {
-                    Text(command).font(.caption.monospaced()).lineLimit(PermissionCommand.boardLines)
+                    Text(verbatim: command).font(.caption.monospaced())
+                        .lineLimit(choices.contains(.open) ? PermissionCommand.boardLines : nil)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -152,7 +152,7 @@ private struct BoardPermission: View {
                     switch choice {
                     case .open: Button("Open", action: open).buttonStyle(.borderedProminent)
                     case .option(let option):
-                        Button(option.name) { answer(option) }
+                        Button(option.kind == .allowOnce ? "Allow Once" : "Reject Once") { answer(option) }
                     }
                 }
             }
@@ -167,7 +167,7 @@ private struct BoardPermission: View {
     }
 
     private func answer(_ option: ACP.PermissionOption) {
-        guard arming.accepts(at: .now) else { return }
+        guard arming.accepts(at: .now), session.pendingPermissions.first == request else { return }
         session.answerPermission(request.id, with: option.optionId)
     }
 }

@@ -1,6 +1,7 @@
 import ACP
 import AppKit
 import Foundation
+import JSONRPC
 import Persistence
 import SwiftUI
 import TestSupport
@@ -58,7 +59,7 @@ import Testing
         await manager.closeAll()
     }
 
-    @Test func aPermissionRequestIsANeedsYouEntryWithTheTitleAndReasonAndAnswersFromTheMenu() async throws {
+    @Test func thePermissionMenuNamesTheCommandAndOffersOnlyOneTimeRejection() async throws {
         let (directory, manager, agent) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         let owner = manager.start(directory: directory, agent: agent)
@@ -66,7 +67,12 @@ import Testing
         let controller = try #require(owner.controller)
         let turn = Task { await owner.send("slow") }
         await eventually { controller.status == .running }
-        let call = ACP.ToolCallUpdate(toolCallId: "run", title: "swift test", kind: .execute)
+        let call = ACP.ToolCallUpdate(
+            toolCallId: "run",
+            title: "Bash",
+            kind: .execute,
+            rawInput: ["command": "swift test"]
+        )
         let agentID = try #require(controller.session.agentSessionID)
         let options: [ACP.PermissionOption] = [
             .init(optionId: "allow", name: "Allow once", kind: .allowOnce),
@@ -79,21 +85,16 @@ import Testing
         #expect(menu.working.isEmpty)
         let entry = try #require(menu.needsYou.first)
         #expect(menu.needsYou.count == 1)
-        #expect(entry.text == "\(controller.session.title ?? "New Session") · \(owner.reason ?? "")")
-        #expect(entry.text.hasSuffix("· Allow? swift test"))
+        #expect(entry.text == "\(controller.session.title ?? "New Session") · Allow? swift test")
         #expect(entry.request?.id == controller.pendingPermissions.first?.id)
         #expect(entry.sessionID == controller.session.id)
         #expect(entry.url == WindowTarget.session(controller.session.id).url)
-        #expect(
-            entry.request.map { PermissionChoice.choices(for: $0, openAlways: true) } == [
-                .open, .option(options[0]), .option(options[1]),
-            ]
-        )
+        #expect(entry.request?.rejectOnce == options[1])
 
-        entry.answer("no")
+        entry.reject()
         #expect(await answer.value == .selected("no"))
         // Answered, the request is gone and a second answer from a stale menu does nothing.
-        entry.answer("allow")
+        entry.reject()
         await owner.stop()
         await turn.value
         await manager.closeAll()
@@ -129,7 +130,7 @@ import Testing
         #expect(remaining.id != firstID)
 
         // The click on the gone request does nothing: the second one is still pending.
-        entry.answer("allow")
+        entry.reject()
         #expect(controller.pendingPermissions.map(\.id) == [remaining.id])
 
         await owner.stop()

@@ -1,12 +1,11 @@
-import ACP
 public import Foundation
 import Observation
 
 /// Something that needs the user while the session is not in front of them (ADR-0026, ADR-0030).
 public struct AttentionNotice: Equatable, Sendable, Identifiable {
     public enum Kind: Equatable, Sendable {
-        /// `canDecide` when the agent offered both `allow_once` and `reject_once`.
-        case permission(requestID: UUID, canDecide: Bool)
+        /// The banner can reject a single request when the agent offers that option.
+        case permission(requestID: UUID, canReject: Bool)
         case input(requestID: UUID)
         /// The agent waits for the user to sign in (ADR-0033).
         case signIn
@@ -20,12 +19,6 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
     public let kind: Kind
     public let title: String
     public let body: String
-
-    /// Allow once and Reject appear on a notification only when the agent offered both.
-    static func canDecide(_ options: [ACP.PermissionOption]) -> Bool {
-        let kinds = Set(options.map(\.kind))
-        return kinds.contains(.allowOnce) && kinds.contains(.rejectOnce)
-    }
 
     /// The notices for sessions that are not shown in the key window of the active app. A session that
     /// failed before it had a controller still has a failure to report.
@@ -42,7 +35,7 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
                 AttentionNotice(
                     id: "permission.\(request.id)",
                     sessionID: session,
-                    kind: .permission(requestID: request.id, canDecide: canDecide(request.options)),
+                    kind: .permission(requestID: request.id, canReject: request.rejectOnce != nil),
                     title: title,
                     body: request.toolTitle.map { "Permission needed: \($0)" } ?? "Permission needed"
                 )
@@ -141,11 +134,10 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
         track()
     }
 
-    /// Answers a permission request from a notification action. Stale requests are ignored.
-    @discardableResult public func decide(requestID: UUID, in sessionID: UUID, allow: Bool) -> Bool {
+    /// Rejects a single request from its notification. Stale requests are ignored.
+    @discardableResult public func reject(requestID: UUID, in sessionID: UUID) -> Bool {
         guard let controller = sessions.owner(of: sessionID)?.controller,
-            let option = controller.pendingPermissions.first(where: { $0.id == requestID })?
-                .options.first(where: { $0.kind == (allow ? .allowOnce : .rejectOnce) })
+            let option = controller.pendingPermissions.first(where: { $0.id == requestID })?.rejectOnce
         else { return false }
         return controller.answerPermission(requestID, with: option.optionId)
     }

@@ -57,16 +57,6 @@ import Testing
         .init(optionId: id, name: id, kind: kind)
     }
 
-    @Test func actionsNeedBothAllowOnceAndRejectOnce() {
-        let allow = option("a", .allowOnce)
-        let reject = option("r", .rejectOnce)
-        #expect(AttentionNotice.canDecide([allow, reject, option("x", .allowAlways)]))
-        #expect(!AttentionNotice.canDecide([allow]))
-        #expect(!AttentionNotice.canDecide([reject, option("x", .rejectAlways)]))
-        #expect(!AttentionNotice.canDecide([option("a", .allowAlways), option("r", .rejectAlways)]))
-        #expect(!AttentionNotice.canDecide([]))
-    }
-
     @Test func aPermissionRequestPostsOnceAndAnsweringItRemovesTheNotice() async throws {
         let (directory, manager, agent) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -81,15 +71,15 @@ import Testing
         let request = try #require(controller.pendingPermissions.first)
         let notice = try #require(sink.live.values.first)
         #expect(sink.posts.count == 1)
-        #expect(notice.kind == .permission(requestID: request.id, canDecide: true))
+        #expect(notice.kind == .permission(requestID: request.id, canReject: true))
         #expect(notice.sessionID == controller.session.id)
         #expect(notice.body == "Permission needed")
         #expect(notice.title == controller.session.title && notice.title != "Agent session")
 
-        #expect(!attention.decide(requestID: UUID(), in: controller.session.id, allow: true))
-        #expect(!attention.decide(requestID: request.id, in: UUID(), allow: true))
-        #expect(attention.decide(requestID: request.id, in: controller.session.id, allow: false))
-        #expect(!attention.decide(requestID: request.id, in: controller.session.id, allow: true))
+        #expect(!attention.reject(requestID: UUID(), in: controller.session.id))
+        #expect(!attention.reject(requestID: request.id, in: UUID()))
+        #expect(attention.reject(requestID: request.id, in: controller.session.id))
+        #expect(!attention.reject(requestID: request.id, in: controller.session.id))
         await turn.value
         await eventually { sink.badge == 0 && !sink.live.keys.contains(notice.id) }
         #expect(controller.transcript.items.compactMap(\.permission).first?.outcome == .selected("reject"))
@@ -119,29 +109,40 @@ import Testing
         let request = try #require(controller.pendingPermissions.first)
         let notice = try #require(sink.live.values.first)
         #expect(notice.body == "Permission needed: Run swift test")
-        #expect(notice.kind == .permission(requestID: request.id, canDecide: false))
-        // Without both once-only options the notification only opens the session, and so does `decide`.
-        #expect(!attention.decide(requestID: request.id, in: controller.session.id, allow: true))
-        #expect(attention.decide(requestID: request.id, in: controller.session.id, allow: false))
+        #expect(notice.kind == .permission(requestID: request.id, canReject: true))
+        #expect(attention.reject(requestID: request.id, in: controller.session.id))
         #expect(await answer.value == .selected("no"))
         await owner.stop()
         await turn.value
         await manager.closeAll()
     }
 
-    @Test func allowOnceSelectsTheAllowOption() async throws {
+    @Test func aRememberedRejectionNeverBecomesANotificationAction() async throws {
         let (directory, manager, agent) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let attention = SessionAttention(sessions: manager, sink: RecordingSink())
+        let sink = RecordingSink()
+        let attention = SessionAttention(sessions: manager, sink: sink)
         let owner = manager.start(directory: directory, agent: agent)
         await owner.startup?.value
         let controller = try #require(owner.controller)
-        let turn = Task { await owner.send("write /tmp/attention.txt content") }
-        await eventually { !controller.pendingPermissions.isEmpty }
+        let agentID = try #require(controller.session.agentSessionID)
+        let turn = Task { await owner.send("slow") }
+        try await waitUntil { controller.status == .running }
+        let answer = Task {
+            await controller.requestPermission(
+                for: .init(toolCallId: "t", title: "Edit"),
+                options: [option("yes", .allowOnce), option("never", .rejectAlways)],
+                in: agentID
+            )
+        }
+        try await waitUntil { !sink.live.isEmpty }
         let request = try #require(controller.pendingPermissions.first)
-        #expect(attention.decide(requestID: request.id, in: controller.session.id, allow: true))
+        #expect(sink.live.values.first?.kind == .permission(requestID: request.id, canReject: false))
+        #expect(!attention.reject(requestID: request.id, in: controller.session.id))
+        #expect(controller.pendingPermissions.first?.id == request.id)
+        await owner.stop()
+        _ = await answer.value
         await turn.value
-        #expect(controller.transcript.items.compactMap(\.permission).first?.outcome == .selected("allow"))
         await manager.closeAll()
     }
 

@@ -45,21 +45,20 @@ and answers a command's permission request without opening the session
 
 ## Answering from a card
 
-- A card whose session has a pending permission request shows the oldest request's operation line (its kind's symbol,
-  the kind and the paths or the command, as on the docked card) and the agent's options as buttons in the agent's
-  order, without the diff and without shortcuts.
-- A shell call's command (`PermissionCommand`, as on the docked card) follows the operation line in monospaced type,
-  wrapping, in up to four lines. The card cannot tell the core how it wraps, so the command counts as cut when it has
-  more than four lines, a line counting for each 50 characters in it; the lines the card cuts end in `…`.
-- A request with a diff, or with a command that is cut, offers **Open** first (prominent), which selects the session
-  to read it whole; any other request (a short command, a fetch) is answered in place (`PermissionChoice.choices`).
-- The buttons are disabled for 400 ms after the request appears or its command changes, as on the docked card, because cards move when a
-  session changes section. An answer goes through `answerPermission`, so a card and a window on the same request are
-  safe: a stale answer does nothing.
+- A permission card shows the oldest request's operation and monospaced command, omitting the repeated tool
+  title from its summary. The card has no permission shortcuts.
+- Only a complete command from `rawInput.command` without a diff can offer **Allow Once**. The card keeps
+  one-time choices in the agent's order and wraps the whole command, even in a narrow column. A command over
+  four estimated lines (one line per 50 characters) gets a preview of up to four lines instead.
+- A preview, title, description, edit or request with no one-time grant offers **Open** and, if the agent
+  provides it, **Reject Once**. Open the session to see the diff or choose a persistent option.
+- Answer buttons wait 400 ms after the request appears or its command or diff changes. A stale card cannot
+  answer a changed or replaced request.
 - An input form is not answered on the board: its card reads `Question` and opens the session.
 
 ## Changes
 
+- 2026-12-19, #444. Reserve one-time approval for complete commands without diffs.
 - 2026-11-19, #352: the cards follow the sidebar's new order, the list then Working, so idle sessions come before the
   running ones; an idle card shows the time of the last activity (`20m`), like its row, instead of `Idle 20m`.
 - 2026-11-10, #375: a card shows a shell call's command in up to four lines; a command it cuts offers Open first.

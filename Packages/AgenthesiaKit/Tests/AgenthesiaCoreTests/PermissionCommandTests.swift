@@ -56,9 +56,20 @@ struct PermissionCommandTests {
         // Not a shell wrapper: the program and its arguments stay.
         let script = call(rawInput: ["command": ["bash", "build.sh", "--fast"]])
         #expect(PermissionCommand.of(script) == "bash build.sh --fast")
-        // A wrapper with several script words keeps them as separate words.
+        // "a b" is the shell's $0, not an argument to echo.
         let words = call(rawInput: ["command": ["zsh", "-c", "echo", "a b"]])
-        #expect(PermissionCommand.of(words) == "echo 'a b'")
+        #expect(PermissionCommand.of(words) == "zsh -c echo 'a b'")
+        let flags = call(rawInput: ["command": ["/bin/bash", "-ec", "false; echo skipped"]])
+        #expect(PermissionCommand.of(flags) == "/bin/bash -ec 'false; echo skipped'")
+    }
+
+    @Test func aStructuredCommandExcludesDescriptionsAndBlankInput() {
+        let title = call(title: "Bash", content: [text("Run tests")])
+        #expect(PermissionCommand.explicitCommand(of: title) == nil)
+        #expect(PermissionCommand.explicitCommand(of: call(rawInput: ["command": " \n"])) == nil)
+        #expect(PermissionCommand.explicitCommand(of: call(kind: .edit, rawInput: ["command": "ls"])) == nil)
+        let invocation = call(rawInput: ["command": ["zsh", "-lc", "swift test"]])
+        #expect(PermissionCommand.explicitCommand(of: invocation) == "swift test")
     }
 
     @Test func theSourcesAreTriedInOrder() {

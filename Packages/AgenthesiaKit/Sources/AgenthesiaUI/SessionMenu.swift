@@ -1,4 +1,3 @@
-import ACP
 import AgenthesiaCore
 import Foundation
 
@@ -11,9 +10,9 @@ struct SessionMenu {
         let sessionID: UUID?
         /// `title · detail`.
         let text: String
-        /// The oldest pending permission request, which a Needs You entry can answer.
+        /// The menu can reject the displayed request once. Granting it requires opening the session.
         let request: SessionController.PendingPermission?
-        let answer: (ACP.PermissionOptionID) -> Void
+        let reject: () -> Void
 
         var url: URL? { sessionID.flatMap { WindowTarget.session($0).url } }
     }
@@ -28,21 +27,33 @@ struct SessionMenu {
         func entries(_ rows: [SessionSidebar.Row], needsYou: Bool) -> [Entry] {
             rows.compactMap { row in
                 guard case .live(let owner) = row.source else { return nil }
-                let detail =
-                    needsYou
-                    ? owner.reason
-                    : PlanProgress(owner.controller?.transcript.plan)?.current
+                let requests = needsYou ? owner.controller?.pendingPermissions ?? [] : []
+                let detail: String?
+                if !requests.isEmpty {
+                    detail = SidebarReason.text(
+                        activity: .needsInput,
+                        permissionTitles: requests.map {
+                            PermissionCommand.explicitCommand(of: $0.toolCall) ?? $0.callTitle
+                        }
+                    )
+                } else if needsYou {
+                    detail = owner.reason
+                } else {
+                    detail =
+                        PlanProgress(owner.controller?.transcript.plan)?.current
                         ?? SessionSidebar.shelfTime(turnStartedAt: owner.controller?.turnStartedAt, now: now)
-                let request = needsYou ? owner.controller?.pendingPermissions.first : nil
+                }
+                let request = requests.first
                 return Entry(
                     id: row.id,
                     sessionID: owner.sessionID,
                     text: [row.title, detail].compactMap(\.self).joined(separator: " · "),
                     request: request,
-                    // The request the entry listed: one answered or replaced meanwhile makes the click do nothing.
-                    answer: { [weak owner] option in
-                        guard let request else { return }
-                        owner?.controller?.answerPermission(request.id, with: option)
+                    reject: { [weak owner] in
+                        guard let request, let option = request.rejectOnce, let session = owner?.controller,
+                            session.pendingPermissions.first == request
+                        else { return }
+                        session.answerPermission(request.id, with: option.optionId)
                     }
                 )
             }

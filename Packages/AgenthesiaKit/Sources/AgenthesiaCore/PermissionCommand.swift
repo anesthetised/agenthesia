@@ -10,13 +10,18 @@ public enum PermissionCommand {
     public static let boardLines = 4
     static let boardLineWidth = 50
 
-    /// The command of an `execute` call, or `nil` for any other kind, in this order: `rawInput.command` as a string;
-    /// as an argument array, joined with shell quoting and without a leading `bash -lc` or `sh -c`; the first text
-    /// content; the title. Agents differ in which of these they fill, and some send `rawInput` in a later update.
+    /// Only a structured command identifies what would run. Text and titles may just name the tool.
+    public static func explicitCommand(of call: ACP.ToolCall) -> String? {
+        guard call.kind == .execute, let command = call.rawInput?["command"].flatMap(words) else { return nil }
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Some agents send only text or a title, or send the structured command in a later update.
     public static func of(_ call: ACP.ToolCall) -> String? {
         guard call.kind == .execute else { return nil }
+        if let command = explicitCommand(of: call) { return command }
         let candidates: [String?] = [
-            call.rawInput?["command"].flatMap(words),
             (call.content ?? []).compactMap { content -> String? in
                 if case .content(let block) = content, case .text(let text) = block.content { text.text } else { nil }
             }.first,
@@ -42,15 +47,14 @@ public enum PermissionCommand {
         switch value {
         case .string(let string): return string
         case .array(let items):
-            var arguments = items.compactMap(\.stringValue)
+            let arguments = items.compactMap(\.stringValue)
             guard arguments.count == items.count else { return nil }
-            // `["bash", "-lc", script]` is how some agents spawn a command; the script is the command.
-            if arguments.count >= 3,
+            // Extra arguments after the script set $0, $1, … inside the shell. Keep the whole invocation then.
+            if arguments.count == 3,
                 ["bash", "sh", "zsh"].contains(arguments[0].split(separator: "/").last.map(String.init)),
-                arguments[1].hasPrefix("-"), arguments[1].hasSuffix("c")
+                ["-c", "-lc"].contains(arguments[1])
             {
-                arguments.removeFirst(2)
-                if arguments.count == 1 { return arguments[0] }
+                return arguments[2]
             }
             return arguments.map(quoted).joined(separator: " ")
         default: return nil

@@ -20,8 +20,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         public let toolTitle: String?
         /// ``toolTitle``, or else the title the agent reported when it announced the call; the sidebar's reason.
         public let callTitle: String?
-        /// The tool call as known when the agent asked, which the docked card shows (ADR-0039). Later updates of the
-        /// call, such as `rawInput` that arrives after the request, are merged in as they are published.
+        /// The operation as recorded so far, including updates that arrive while the session is in the background.
         public internal(set) var toolCall: ACP.ToolCall
     }
 
@@ -1193,16 +1192,12 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         guard transcript.sequence != reduced.sequence else { return }
         transcript = reduced
         if title != reduced.title { title = reduced.title }
-        refreshPendingCalls()
     }
 
-    /// An agent may send a call's `rawInput` or content after it asked for permission; the card shows them.
+    /// A session on Overview may have no window publishing its transcript.
     private func refreshPendingCalls() {
         for index in pendingPermissions.indices {
-            var call = pendingPermissions[index].toolCall
-            guard let live = reduced.toolCall(call.toolCallId) else { continue }
-            if let rawInput = live.rawInput { call.rawInput = rawInput }
-            if let content = live.content { call.content = content }
+            guard let call = reduced.permissionCall(pendingPermissions[index].id) else { continue }
             if call != pendingPermissions[index].toolCall { pendingPermissions[index].toolCall = call }
         }
     }
@@ -1255,7 +1250,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         if status == .running, !Task.isCancelled, permissions[id]?.response == nil {
             // The request may name the call only by id; the log has the title the agent reported earlier.
             let reported =
-                reduced.items.last(where: { $0.permission?.requestID == id })?.permission?.toolCall
+                reduced.permissionCall(id)
                 ?? .init(toolCallId: toolCall.toolCallId, title: toolCall.title ?? "")
             let callTitle = toolCall.title ?? (reported.title.isEmpty ? nil : reported.title)
             pendingPermissions.append(
@@ -1496,11 +1491,13 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     /// Applies events stored in the session's log. Events that another writer appended before them and this controller
     /// has not applied are read first, instead of failing the session (#355); events it applied already are skipped.
     private func receive(_ stored: [StoredEvent]) async throws {
+        let previous = reduced.sequence
         let options = reduced.sequence == 0 ? nil : reduced.configOptions
         if let first = stored.first, first.sequence > reduced.sequence + 1 {
             try await load(through: first.sequence - 1)
         }
         for event in stored where event.sequence > reduced.sequence { try reduced.apply(event) }
+        if reduced.lastPermissionUpdate > previous { refreshPendingCalls() }
         if reduced.configOptions != options {
             onConfigOptions?(reduced.configOptions)
             // The agent may itself move an option to its pending value.

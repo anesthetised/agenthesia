@@ -93,6 +93,16 @@ import Testing
         #expect(same.identity == filled.identity)
     }
 
+    @Test func changingOnlyTheDiffRestartsArming() throws {
+        var pending = request(.init(toolCallId: "edit", title: "Update notes", kind: .edit))
+        pending.toolCall.content = [.diff(.init(path: "notes.md", oldText: "a", newText: "b"))]
+        let first = try #require(DockedPermission([pending]))
+        pending.toolCall.content = [.diff(.init(path: "notes.md", oldText: "a", newText: "c"))]
+        let second = try #require(DockedPermission([pending]))
+        #expect(first.operation == second.operation)
+        #expect(first.identity != second.identity)
+    }
+
     /// The card shows a long command whole and scrolls beyond about six lines, so it grows with the command only up to
     /// a bound; exact heights depend on the system's fonts, so only the relations are checked.
     @Test func theCardGrowsWithACommandOnlyUpToAboutSixLines() async throws {
@@ -185,6 +195,10 @@ import Testing
 
         let shown = ContinuousClock.now
         let arming = PermissionArming(shownAt: shown)
+        var stale = pending[0]
+        stale.toolCall.content = [.diff(.init(path: "a", oldText: "a", newText: "b"))]
+        let previous = try #require(DockedPermission([stale]))
+        #expect(!previous.answer(option: 0, in: controller, arming: arming, at: arming.armedAt))
         #expect(!docked.answer(option: 0, in: controller, arming: arming, at: shown.advanced(by: .milliseconds(399))))
         #expect(controller.pendingPermissions == pending)
         #expect(!docked.answer(option: 5, in: controller, arming: arming, at: arming.armedAt))

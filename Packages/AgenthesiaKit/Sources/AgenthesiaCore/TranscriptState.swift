@@ -54,8 +54,8 @@ public struct TranscriptState: Equatable, Sendable {
     public struct Permission: Equatable, Sendable {
         /// `nil` for a decision recorded before requests had their own events.
         public let requestID: UUID?
-        /// The tool call as known when the agent asked.
-        public let toolCall: ACP.ToolCall
+        /// The operation follows the call until the request's first recorded answer.
+        public internal(set) var toolCall: ACP.ToolCall
         /// The agent's offered options; empty for decisions recorded before requests had their own events.
         public let options: [ACP.PermissionOption]
         /// The response returned to the agent; `nil` while none is recorded.
@@ -202,12 +202,19 @@ public struct TranscriptState: Equatable, Sendable {
     private var toolIndices: [ACP.ToolCallID: Int] = [:]
     private var inputIndices: [UUID: Int] = [:]
     private var permissionIndices: [UUID: Int] = [:]
+    private var waitingPermissionRows: [Int] = []
+    /// Lets a live session refresh its pending cards independently of the transcript's display link.
+    private(set) var lastPermissionUpdate: Int64 = 0
 
     public init() {}
 
     /// The tool call as reported so far, or `nil` for one that has no row.
     public func toolCall(_ id: ACP.ToolCallID) -> ACP.ToolCall? {
         toolIndices[id].flatMap { items[$0].toolCall }
+    }
+
+    func permissionCall(_ id: UUID) -> ACP.ToolCall? {
+        permissionIndices[id].flatMap { items[$0].permission?.toolCall }
     }
 
     /// The default merge commit message: the agent's session title, or else the first line of the first prompt.
@@ -220,9 +227,7 @@ public struct TranscriptState: Equatable, Sendable {
 
     /// Requests without a recorded response, oldest first.
     public var unansweredPermissions: [UUID] {
-        permissionIndices.sorted { $0.value < $1.value }.compactMap {
-            items[$0.value].permission?.outcome == nil ? $0.key : nil
-        }
+        waitingPermissionRows.compactMap { items[$0].permission?.requestID }
     }
 
     public var unansweredInputs: [UUID] {
@@ -377,9 +382,13 @@ public struct TranscriptState: Equatable, Sendable {
             appendPermission(nil, tool: tool, options: [], outcome: outcome, sequence: sequence)
         case .permissionRequested(let id, let tool, let options):
             permissionIndices[id] = items.count
+            waitingPermissionRows.append(items.count)
             appendPermission(id, tool: tool, options: options, outcome: nil, sequence: sequence)
         case .permissionResolved(let id, let outcome):
-            if let index = permissionIndices[id] { items[index].permission?.outcome = outcome }
+            if let index = permissionIndices[id] {
+                waitingPermissionRows.removeAll { $0 == index }
+                items[index].permission?.outcome = outcome
+            }
         case .worktreeRemoved(let outcome):
             worktreeOutcome = outcome
             items.append(Item(id: sequence, notice: outcome.notice))
@@ -485,6 +494,11 @@ public struct TranscriptState: Equatable, Sendable {
         }
         guard let index = toolIndices[update.toolCallId] else { return }
         items[index].toolCall?.apply(update)
+        // Keep each request's own fields. A second request for this call can carry a different operation.
+        for row in waitingPermissionRows where items[row].permission?.toolCall.toolCallId == update.toolCallId {
+            items[row].permission?.toolCall.applyOperation(update)
+            lastPermissionUpdate = sequence
+        }
         if let meta = update.meta, CommandOutput.carries(meta) {
             if items[index].commandOutput == nil { items[index].commandOutput = .init() }
             items[index].commandOutput?.apply(meta)
@@ -493,14 +507,18 @@ public struct TranscriptState: Equatable, Sendable {
 }
 
 extension ACP.ToolCall {
-    fileprivate mutating func apply(_ update: ACP.ToolCallUpdate) {
+    fileprivate mutating func applyOperation(_ update: ACP.ToolCallUpdate) {
         if let value = update.title { title = value }
         if let value = update.name { name = value }
         if let value = update.kind { kind = value }
-        if let value = update.status { status = value }
         if let value = update.content { content = value }
         if let value = update.locations { locations = value }
         if let value = update.rawInput { rawInput = value }
+    }
+
+    fileprivate mutating func apply(_ update: ACP.ToolCallUpdate) {
+        applyOperation(update)
+        if let value = update.status { status = value }
         if let value = update.rawOutput { rawOutput = value }
         if let value = update.meta {
             let kept = value.filter { !TranscriptState.CommandOutput.keys.contains($0.key) }

@@ -73,6 +73,16 @@ struct PermissionCommandTests {
         #expect(PermissionCommand.explicitCommand(of: call(rawInput: ["command": []])) == nil)
     }
 
+    @Test func aSeparateArgumentListNeverAuthorizesTheExecutableAlone() {
+        for key in ["args", "arguments", "argv"] {
+            let command = call(rawInput: .object(["command": "git", key: ["push", "--force"]]))
+            #expect(PermissionCommand.explicitCommand(of: command) == nil)
+            #expect(PermissionCommand.of(command) == "git push --force")
+        }
+        let ambiguous = call(rawInput: ["command": "git", "args": "--help"])
+        #expect(PermissionCommand.explicitCommand(of: ambiguous) == nil)
+    }
+
     @Test func aStructuredCommandExcludesDescriptionsAndBlankInput() {
         let title = call(title: "Bash", content: [text("Run tests")])
         #expect(PermissionCommand.explicitCommand(of: title) == nil)

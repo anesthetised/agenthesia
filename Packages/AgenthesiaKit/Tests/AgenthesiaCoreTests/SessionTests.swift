@@ -1289,7 +1289,8 @@ extension SessionControllerTests {
         }
         let followed = try #require(controller.pendingPermissions.first)
         #expect(PermissionCommand.of(followed.toolCall) == "swift test --parallel")
-        #expect(controller.answerPermission(followed.id, with: "reject"))
+        // The new command can be visible just before the write releases its decision guard.
+        try await waitUntil { controller.answerPermission(followed.id, with: "reject") }
         try await turn.value
         await controller.close()
     }

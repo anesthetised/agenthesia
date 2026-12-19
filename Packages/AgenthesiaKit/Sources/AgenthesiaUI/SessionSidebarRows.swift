@@ -56,7 +56,12 @@ struct SessionSidebarRows: View {
 extension SessionWindowModel {
     /// The reason a live session's row and card give: its status's, else its worktree's outcome.
     func reason(of owner: LiveSession) -> String? {
-        owner.reason ?? (owner.controller?.session ?? owner.resuming).flatMap { outcome(of: $0.id) }?.label
+        if owner.activity != .needsInput, let session = owner.controller, session.queueEdits > 0, !session.queuePaused,
+            session.status == .idle
+        {
+            return "Queue waiting for edit"
+        }
+        return owner.reason ?? (owner.controller?.session ?? owner.resuming).flatMap { outcome(of: $0.id) }?.label
     }
 }
 
@@ -73,7 +78,9 @@ struct SessionRowMenu: View {
             windowMenu(.live(owner))
             Button("Settle Session") { Task { await model.settle(owner) } }
                 .disabled(!model.canSettle(owner))
-            if let session = owner.controller?.session ?? owner.resuming, !model.isScratch(row.project) {
+            if owner.initialDraft == nil, let session = owner.controller?.session ?? owner.resuming,
+                !model.isScratch(row.project)
+            {
                 discardButton(session)
             }
         case .saved(let record):

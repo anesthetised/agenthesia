@@ -134,7 +134,7 @@ Folder sessions run in a folder rather than a worktree of their own, and come in
 (`prepare` on a directory without a `.git` entry: no base revision), a **Git project folder**
 ([ADR-0043](adr/0043-sessions-in-the-project-folder.md)) and **scratch**, a session without a project (below). For the
 second the draft's Checkout chip is a menu (`SessionWindowModel.draftInProjectFolder`, per draft: Send, another project
-and New Session in Project clear it, a failed start returns it), passed as `inProjectFolder` through
+and New Session in Project clear it, a failed start keeps it on its own row), passed as `inProjectFolder` through
 `SessionManager.start` and `LiveSession` to `prepare`. That form keeps the bare and broken repository checks, then
 returns the repository root as project directory, the selected directory as working directory, `HEAD` as
 `baseRevision` and the checked-out branch, or nil when detached, as `baseBranch`, with no branch, no worktree and no
@@ -162,7 +162,7 @@ recognised by its well-known root, `ProjectRecord.isScratch(scratchPath:)` again
 project menu and default never offer it; `SessionWindowModel.isScratch` drives `ProjectBadge.mark` (`.dashed`) and what the views hide
 ([behavior](behavior/session-start.md#without-a-project)). Merge and Discard are refused
 anyway, since such a session has no base revision and no `Worktree`. The draft's switch is
-`SessionWindowModel.draftWithoutProject`; Send clears it, and a failed start brings it back with the picks.
+`SessionWindowModel.draftWithoutProject`; the launch form keeps it with the picks for Retry.
 `LiveSession.removeUnstartedWorktree` also removes the folder of a start that failed before its record existed, through
 `SessionWorkspace.removeEmptyScratch`, and only while the folder is empty.
 
@@ -185,9 +185,11 @@ the session is idle for the first time: `connected`, after `session/new` or afte
 If Stop All Agents reached this owner during startup or sign-in, `LiveSession.pauseOnConnect` carries the pause
 until the record exists. `SessionController.holdInitialPrompt` then stores the pause and the first draft together.
 With no draft, including on Continue, the controller pauses the queue as it would for an idle session.
-If startup fails or is cancelled, including during sign-in, the owner is no longer live and still
-holds its prompt; `SessionWindowModel.abandonedStart` reports it, and `RootView` calls `returnToDraft`, which puts
-the prompt back into the draft with the owner's error and ends the owner, so the sidebar does not list it.
+A launch from a draft gives the owner a `LiveSession.LaunchDraft` until the first prompt succeeds.
+`SessionWindowModel.abandonedStart` exposes a failed owner's form in its row, including when a session ID
+exists but history does not. Retry reuses the message and valid picks. Discard removes that attempt.
+The independent new draft pins its effective project and agent when it acquires content. Only the window
+that cancels startup can take the message back, and only if its new draft is empty. Otherwise the row stays.
 A session row's New Session in Project calls `SessionWindowModel.newSession(in:)`. The row's
 `SessionWindowModel.settle(_:)` targets its own owner, gated by `SessionRow.canSettle(owner.activity)`.
 
@@ -209,7 +211,7 @@ nothing, others go through `setConfigOption` one at a time in the agent's order,
 next hint is checked against, and config notifications buffered before a response are dropped, because the response
 supersedes them; the `started` event holds the final list. A hint whose option or value the agent no longer offers, or
 an error response, throws `HintRejected`, after reporting the agent's list to the catalog; the start fails as any
-other, so the worktree is removed, nothing is recorded and the draft returns with the error.
+other, so the worktree is removed, nothing is recorded and the failed row shows the error.
 
 While the session starts, the detail column shows the held prompt instead of an empty view
 ([ADR-0040's amendment of 2026-11-07](adr/0040-composer-first-session-start.md)). `SessionWindowModel.heldPrompt` is
@@ -412,9 +414,10 @@ agent session's before it goes to the agent, without naming that session. `Origi
 the transcript and in the sidebar's reason,
 resolved by `SessionManager.originLabel` from the sessions open in this launch. Up in an empty composer recalls the
 last entry for text editing without rebuilding its attachments. An open edit holds the queue:
-`SessionWindowModel.settleQueueEdit()`, run by `RootView` whenever `queueEdit` (the displayed controller, the entry and
-whether it is still queued) changes and by `close()`, calls `SessionController.holdQueue()` for the displayed session
-while its composer edits a queued entry and `releaseQueue()` once it saves, cancels, shows another session or closes.
+`SessionWindowModel.settleQueueEdit()` reconciles the displayed edit and dirty background edits with one
+`SessionController.holdQueue()` per session and window. Navigating away releases an unchanged edit.
+Saving compares the original text inside the serialized mutation. After a conflict the newer queue entry
+survives and the editor keeps its hold until the user chooses Keep as Draft or cancels. Saving, cancelling and closing release their holds.
 `queueEdits` counts the holds in memory (one per window, never stored); `drainQueue` does nothing while it is nonzero,
 and the last release schedules the drain a finished turn would have. Explicit sends ignore it. An edit whose entry left
 the queue becomes a draft (`ComposerDraft.keepEditAsDraft`), marked sent when the transcript holds the entry and
@@ -625,9 +628,8 @@ request (`jumpRequests`, as ⌘L counts `composerFocusRequests`); `LiveTranscrip
 `TranscriptTableController.scrollToEnd()`, without animation, which resumes following and, through the viewport
 check, clears a waiting Done.
 
-One rejected prompt leaves the connection live. A failed owner stays listed until settled or continued, except
-when a failed start returns the unsent first prompt to the draft (ADR-0040). Cancelling startup calls
-`SessionManager.end` without settling.
+One rejected prompt leaves the connection live. A failed owner stays listed until settled or continued.
+An unsent first prompt stays editable on the failed row until Retry or Discard (see [session start](behavior/session-start.md)).
 The Session menu routes actions through the focused window's `SessionWindowModel`; its items and shortcuts are in the
 behavior documents ([sidebar](behavior/sidebar.md#navigation), [composer](behavior/composer.md),
 [queue](behavior/queue.md), [transcript](behavior/transcript.md), [review](behavior/review.md), [merge](behavior/merge.md)).
@@ -671,8 +673,9 @@ for input. Starting, stopping and idle sessions do not enable the command ([ADR-
 
 **Window close and quit** ([ADR-0026](adr/0026-app-wide-session-manager.md),
 [behavior](behavior/notifications.md#quitting)). Closing a window detaches it, clears its shown session and stops
-file observation. Closing a transcript view detaches its display driver. `SessionApplicationDelegate` can terminate
-immediately only with no owners, merges or Settings sign-in. Its `confirmQuit` seam can veto termination before
+file observation. A SwiftUI dismissal dialog protects dirty queue edits. A weak registry of window models
+lets Quit check the same edits, even in a hidden session. Closing a transcript view detaches its display driver.
+`SessionApplicationDelegate` can terminate immediately only with no owners, merges, edits or Settings sign-in. Its `confirmQuit` seam can veto termination before
 cleanup begins. Otherwise it returns `terminateLater` and replies once, after `AgentCatalog.closeSignInForQuit`
 and `SessionManager.closeAll`. The manager awaits merges even in saved history, then closes owners concurrently.
 Each `LiveSession.close` closes ACP, drains controller writes and terminates the process group, repeating cleanup

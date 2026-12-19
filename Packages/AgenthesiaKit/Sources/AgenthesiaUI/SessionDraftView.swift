@@ -15,7 +15,7 @@ struct SessionDraftView: View {
     @State private var catalogLoaded = false
 
     /// Shown once the catalog has loaded, so the editor does not flicker away while installations are read.
-    private var needsAgent: Bool { catalogLoaded && model.draftNeedsAgent }
+    private var needsAgent: Bool { catalogLoaded && model.draftNeedsAgent && model.abandonedStart == nil }
 
     /// The pills' tooltip and accessibility note: what they show is a cached hint, not a session's confirmed value.
     static let hintNote = "Last used with this agent; confirmed when the session starts"
@@ -84,7 +84,12 @@ struct SessionDraftView: View {
     }
 
     private var card: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let form = model.draftForm
+        let prompt = Binding(
+            get: { form.prompt },
+            set: { if model.draftForm === form { model.draft = $0 } }
+        )
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 agentMenu
                 if let checkout, !model.draftWithoutProject { checkoutChip(checkout) }
@@ -98,8 +103,8 @@ struct SessionDraftView: View {
                 .frame(maxWidth: .infinity).padding(.vertical, 12)
             } else {
                 ComposerInput(
-                    text: $model.draft.text,
-                    attachments: $model.draft.attachments,
+                    text: prompt.text,
+                    attachments: prompt.attachments,
                     commands: [],
                     isEnabled: true,
                     onSubmit: { _ in send() },
@@ -124,10 +129,21 @@ struct SessionDraftView: View {
                 .keyboardShortcut("a", modifiers: [.command, .shift])
                 .help("Attach files or folders (⇧⌘A)")
             hintPills.frame(maxWidth: .infinity, alignment: .leading)
-            Button("Send", systemImage: "arrow.up", action: send)
-                .labelStyle(.iconOnly).buttonStyle(.borderedProminent).buttonBorderShape(.circle)
-                .help("Start the session with this message (Return)")
-                .disabled(!model.canStartDraft)
+            if let failed = model.abandonedStart {
+                Button("Discard", role: .destructive) {
+                    Task { await model.discardFailedStart(failed) }
+                }
+                .help("Discard this unsent message and return to New Session")
+                Button("Retry", action: send)
+                    .buttonStyle(.borderedProminent)
+                    .help("Start the session with this message (Return)")
+                    .disabled(!model.canStartDraft)
+            } else {
+                Button("Send", systemImage: "arrow.up", action: send)
+                    .labelStyle(.iconOnly).buttonStyle(.borderedProminent).buttonBorderShape(.circle)
+                    .help("Start the session with this message (Return)")
+                    .disabled(!model.canStartDraft)
+            }
         }
     }
 

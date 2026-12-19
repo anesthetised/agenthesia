@@ -81,11 +81,20 @@ sends the queue ([ADR-0028](../adr/0028-empty-draft-sends-queue.md)):
 - **An open edit holds the queue.** While a queued message is edited, the end of a turn does not send the queue; the
   header reads `Queue waits for your edit` (`Queue paused` still wins while the queue is paused). Save or Cancel Edit
   releases the hold and the queue drains as the turn's end would have, together and with the message in its place.
-  The hold counts the open edits, so with the session in two windows the queue waits for both. Showing another session
-  or the New Session draft in the window, closing the window and the end of the session release it; returning to a session whose message is
-  still queued holds it again. The hold is not stored.
-  *Why:* correcting a message queued while the agent works is the main use of the edit, and the turn can end at any
-  moment.
+  The hold counts open edits across windows. Switching to another session, Overview or New Session releases
+  an unchanged edit. A modified edit keeps its hold until Save or Cancel Edit, even while hidden. A window
+  can hold several sessions' queues. When a turn ends, the [sidebar](sidebar.md#reasons) shows
+  `Queue waiting for edit` if an edit is keeping the queue from starting. A pending question or permission
+  takes precedence.
+- If another window saves a different version of the same entry, the first window keeps its text and
+  the hold. A warning replaces the normal editing line. Save and Return cannot overwrite the other edit,
+  even if both windows saved at once. `Keep as Draft` keeps the local text ahead of the previous
+  draft and its attachments. `Cancel Edit` restores the previous draft alone. Both actions release this
+  window's hold, so the version saved in the queue can be sent when ready.
+- Closing a window with unsaved edits asks whether to discard them. `Keep Editing` is the default.
+  `Discard Edits and Close` releases that window's holds, so the original messages may be sent.
+  A second window's edits keep their own holds. [Quit](notifications.md#quitting) asks once for all windows.
+  Neither the unsaved edits nor the holds survive relaunch.
 - The hold does not stop explicit sends: Send Queue Now and Send Whole Queue Now from another window still send. Once
   the edited message leaves the queue (sent from another window, sent by a turn that started before the edit, or
   deleted in another window), the edit becomes an ordinary draft: the typed text stays, followed by the draft the edit
@@ -153,6 +162,8 @@ captioned `not sent`.
 
 ## Changes
 
+- 2026-12-19, #445. Modified queue edits survive navigation and conflicting saves in another window.
+  Closing a window or quitting asks before discarding them.
 - 2026-12-12, #357: group messages by author, hold incoming messages while paused and limit steering to the
   parent when the user is uninvolved. Show and restore the reason an automatic send failed.
 - 2026-12-12, #356. Continue keeps the reason a steering send or Stop failed during a turn.

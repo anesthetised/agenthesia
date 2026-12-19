@@ -32,6 +32,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
 
     public enum SessionError: Error, Equatable {
         case invalidState
+        case queueEditConflict
         case emptyPrompt
         case missingRawNotification
         case startupBufferFull
@@ -672,9 +673,11 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     }
 
     /// Edits only the text, retaining all attachment blocks and the message identity.
-    public func updateQueuedPrompt(_ id: UUID, text: String) async throws {
+    public func updateQueuedPrompt(_ id: UUID, replacing original: String, text: String) async throws {
         try await changeQueue { prompts in
             guard let index = prompts.firstIndex(where: { $0.id == id }) else { throw SessionError.invalidState }
+            // A second window can save after we checked the visible queue, before this write reaches the log.
+            guard prompts[index].text == original else { throw SessionError.queueEditConflict }
             let attachments = prompts[index].content.filter { if case .text = $0 { false } else { true } }
             let content: [ACP.ContentBlock] = text.isEmpty ? attachments : [.init(text: text)] + attachments
             try Self.validate(content)

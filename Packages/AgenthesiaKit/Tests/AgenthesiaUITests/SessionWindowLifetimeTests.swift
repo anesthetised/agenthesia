@@ -11,7 +11,7 @@ import Testing
         delegate.sessions = SessionManager(
             library: SessionLibrary(databaseURL: directory.appending(path: "history.sqlite"))
         )
-        delegate.confirmQuit = { _ in true }
+        delegate.confirmQuit = { _, _ in true }
         delegate.sessions.environment = { (ProcessInfo.processInfo.environment, nil) }
         return delegate
     }
@@ -42,7 +42,7 @@ import Testing
         await running.startup?.value
         let gate = StartupGate()
         defer { gate.release() }
-        delegate.confirmQuit = { _ in true }
+        delegate.confirmQuit = { _, _ in true }
         delegate.sessions.environment = { (await gate.wait(), nil) }
         let starting = delegate.sessions.start(directory: directory, agent: try mockAgent())
         while !gate.entered { await Task.yield() }
@@ -76,8 +76,8 @@ import Testing
         while controller.pendingPermissions.isEmpty { await Task.yield() }
         let request = controller.pendingPermissions[0]
         var confirmedCount = 0
-        delegate.confirmQuit = {
-            confirmedCount = $0; return true
+        delegate.confirmQuit = { active, _ in
+            confirmedCount = active; return true
         }
         host(model).close()
         #expect(controller.pendingPermissions.map(\.id) == [request.id])
@@ -104,15 +104,15 @@ import Testing
         let owner = delegate.sessions.start(directory: directory, agent: try mockAgent())
         while !gate.entered { await Task.yield() }
         var counts: [Int] = []
-        delegate.confirmQuit = {
-            counts.append($0); return false
+        delegate.confirmQuit = { active, _ in
+            counts.append(active); return false
         }
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateCancel)
         #expect(counts == [1])
         #expect(!owner.isClosed)
         var replied = false
-        delegate.confirmQuit = {
-            counts.append($0); return true
+        delegate.confirmQuit = { active, _ in
+            counts.append(active); return true
         }
         delegate.terminationReply = { _ in replied = true }
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateLater)
@@ -137,8 +137,8 @@ import Testing
         let two = delegate.sessions.start(directory: directory, agent: try mockAgent())
         while !second.entered { await Task.yield() }
         var count = 0
-        delegate.confirmQuit = {
-            count = $0; return false
+        delegate.confirmQuit = { active, _ in
+            count = active; return false
         }
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateCancel)
         #expect(count == 2)
@@ -160,7 +160,7 @@ import Testing
         await idle.startup?.value
         await failed.startup?.value
         #expect(idle.activity == .idle && failed.activity == .failed)
-        delegate.confirmQuit = { _ in
+        delegate.confirmQuit = { _, _ in
             Issue.record("Idle and failed owners need no confirmation"); return false
         }
         var replied = false

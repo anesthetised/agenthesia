@@ -15,37 +15,56 @@ import os
     var showingSetup = true { didSet { showingBoard = false } }
     /// Whether the window shows the session board (ADR-0046); `showingSetup` is set with it, as no session is shown.
     private(set) var showingBoard = false
-    /// The draft's first message; it moves to the session on Send and comes back if startup fails or is cancelled.
-    var draft = PromptDraft()
-    /// The project and agent picked in the draft; nil uses the defaults. Another project starts with a worktree again.
+    /// New Session belongs to this window. A failed launch keeps its own form on the sidebar row.
+    private var newDraft = LiveSession.LaunchDraft() { didSet { draftDefaults = nil } }
+    /// A retry or another window can change the latest project and agent while this message waits.
+    private var draftDefaults: (directory: URL?, agent: AgentCatalog.Choice?)?
+    var draftForm: LiveSession.LaunchDraft { abandonedStart?.initialDraft ?? newDraft }
+    var draft: PromptDraft {
+        get { draftForm.prompt }
+        set {
+            let form = draftForm
+            if form === newDraft {
+                if newValue.isEmpty {
+                    draftDefaults = nil
+                } else if form.prompt.isEmpty {
+                    draftDefaults = (selectedDirectory, selectedAgent)
+                }
+            }
+            form.prompt = newValue
+        }
+    }
     var draftDirectory: URL? {
-        didSet {
-            draftError = nil
+        get { draftForm.directory }
+        set {
+            draftForm.directory = newValue
             draftInProjectFolder = false
         }
     }
     var draftAgent: AgentCatalog.Choice? {
-        didSet {
+        get { draftForm.agent }
+        set {
+            draftForm.agent = newValue
             draftError = nil
             draftConfig = [:]
         }
     }
-    /// Mode and model values picked in this draft, by option id (ADR-0040). Changing the agent or sending clears them.
-    var draftConfig: [ACP.ConfigOptionID: ACP.ConfigValueID] = [:]
-    /// The draft starts without a project, in a folder of its own (ADR-0048). Per draft: Send clears it.
-    var draftWithoutProject = false { didSet { draftError = nil } }
-    /// The draft's Git project starts in its project folder instead of a new worktree (ADR-0043). Per draft, never
-    /// remembered: Send, another project and New Session in Project clear it.
-    var draftInProjectFolder = false { didSet { draftError = nil } }
-    /// The picks each start from the draft was sent with, until its first prompt is submitted; a failed or cancelled
-    /// start brings them back with the text.
-    private var sentConfig:
-        [ObjectIdentifier: (
-            config: [ACP.ConfigOptionID: ACP.ConfigValueID], withoutProject: Bool, inProjectFolder: Bool
-        )] =
-            [:]
-    /// Why the last session started from the draft did not start.
-    var draftError: String?
+    var draftConfig: [ACP.ConfigOptionID: ACP.ConfigValueID] {
+        get { draftForm.config }
+        set { draftForm.config = newValue }
+    }
+    var draftWithoutProject: Bool {
+        get { draftForm.withoutProject }
+        set { draftForm.withoutProject = newValue; draftError = nil }
+    }
+    var draftInProjectFolder: Bool {
+        get { draftForm.inProjectFolder }
+        set { draftForm.inProjectFolder = newValue; draftError = nil }
+    }
+    var draftError: String? {
+        get { draftForm.error }
+        set { draftForm.error = newValue }
+    }
     /// Whether the inspector is wanted; `DetailPanes` hides it when the window is too narrow.
     var showingInspector = true
     /// Whether the Working and Settled shelves are expanded; `RootView` remembers both per window. A search opens
@@ -209,9 +228,11 @@ import os
     init(sessions: SessionManager, catalog: AgentCatalog? = nil) {
         self.sessions = sessions
         self.catalog = catalog
+        Self.windows.add(self)
     }
     var library: SessionLibrary { sessions.library }
-    var displayed: SessionController? { restored ?? owner?.controller }
+    /// A failed launch can have a controller, but its retry form has no active transcript or files.
+    var displayed: SessionController? { abandonedStart == nil ? restored ?? owner?.controller : nil }
     /// The end of the live session's unseen result, which the transcript watches for while the window appears active
     /// (ADR-0026's amendment).
     func unseenResult(appearsActive: Bool) -> Int64? {
@@ -235,8 +256,11 @@ import os
         owner?.setWatched(true, by: self)
         watched = owner
     }
-    // A window freed without `close()` must not keep a session from ever showing Done.
-    isolated deinit { watched?.setWatched(false, by: self) }
+    // A window freed without `close()` must not keep a session from showing Done or draining its queue.
+    isolated deinit {
+        watched?.setWatched(false, by: self)
+        for session in queueHolds.values { session.releaseQueue() }
+    }
     /// Continue keeps the same files, so browsing outlasts the startup gap without a controller (ADR-0023).
     /// A removed worktree has no files left to browse.
     var filesSession: SessionRecord? {
@@ -247,9 +271,10 @@ import os
     }
     var canStart: Bool { !closed }
     /// The draft is not the session that stays displayed behind it.
-    var inDraft: Bool { showingSetup && !showingBoard && canStart }
+    var inDraft: Bool { canStart && !showingBoard && (showingSetup || abandonedStart != nil) }
     var windowTitle: String {
-        showingBoard
+        if abandonedStart != nil { return "Retry Session" }
+        return showingBoard
             ? "Overview" : inDraft ? "New Session" : displayed?.title ?? displayed?.session.title ?? "New Session"
     }
     var windowSubtitle: String {
@@ -332,31 +357,47 @@ import os
             find.reveal = .init(item: item)
         }
     }
-    /// The session whose queue this window holds while its composer edits one of the queued messages (#390).
-    @ObservationIgnored private weak var queueHold: SessionController?
+    /// Quit checks all windows, including one showing Overview with an edit in a background session.
+    private static let windows = NSHashTable<SessionWindowModel>.weakObjects()
+    static func hasUnsavedQueueEdits(in sessions: SessionManager) -> Bool {
+        windows.allObjects.contains { $0.sessions === sessions && $0.hasUnsavedQueueEdits }
+    }
+
+    var hasUnsavedQueueEdits: Bool {
+        !closed && composerDrafts.values.contains(where: \.hasUnsavedQueueEdit)
+    }
+
+    /// A window can be correcting messages in several sessions at once.
+    @ObservationIgnored private var queueHolds: [UUID: SessionController] = [:]
     /// What `settleQueueEdit()` depends on; `RootView` calls it whenever this changes.
     struct QueueEdit: Equatable {
         let session: ObjectIdentifier
-        let entry: UUID
         let queued: Bool
     }
-    var queueEdit: QueueEdit? {
-        guard !closed, !showingSetup, let displayed, let id = composer.editingQueueID else { return nil }
-        return .init(
-            session: ObjectIdentifier(displayed),
-            entry: id,
-            queued: displayed.queuedPrompts.contains { $0.id == id }
-        )
+    var queueEdits: [UUID: QueueEdit] {
+        guard !closed else { return [:] }
+        var edits: [UUID: QueueEdit] = [:]
+        for (id, draft) in composerDrafts {
+            guard let entry = draft.editingQueueID, let session = sessions.owner(of: id)?.controller,
+                draft.hasUnsavedQueueEdit || (!showingSetup && displayed === session)
+            else { continue }
+            edits[id] = .init(
+                session: ObjectIdentifier(session),
+                queued: session.queuedPrompts.contains { $0.id == entry }
+            )
+        }
+        return edits
     }
-    /// Holds the displayed session's queue while a queued message is edited here, and releases it once the edit is
-    /// saved, cancelled or no longer shown. An edit whose message was sent anyway becomes an ordinary draft.
+    /// Navigation releases only unchanged edits. An entry sent or removed elsewhere becomes an ordinary draft.
     func settleQueueEdit() {
-        if queueEdit?.queued == false, let displayed { keepQueueEditAsDraft(in: displayed) }
-        let wanted = queueEdit == nil ? nil : displayed
-        guard wanted !== queueHold else { return }
-        queueHold?.releaseQueue()
-        wanted?.holdQueue()
-        queueHold = wanted
+        var wanted: [UUID: SessionController] = [:]
+        for (id, edit) in queueEdits {
+            guard let session = sessions.owner(of: id)?.controller else { continue }
+            if edit.queued { wanted[id] = session } else { keepQueueEditAsDraft(in: session) }
+        }
+        for (id, session) in queueHolds where wanted[id] !== session { session.releaseQueue() }
+        for (id, session) in wanted where queueHolds[id] !== session { session.holdQueue() }
+        queueHolds = wanted
     }
     /// Turns the edit in `session`'s composer into a draft once its message left the queue: sent, or removed.
     private func keepQueueEditAsDraft(in session: SessionController) {
@@ -368,11 +409,14 @@ import os
     }
     /// Return while editing: writes the new text of the queued message `draft` edits in `session`'s composer.
     func saveQueueEdit(_ draft: ComposerDraft, in session: SessionController) async {
-        guard let entry = draft.editingQueueID else { return }
+        guard let entry = draft.editingQueueID, let original = draft.originalQueueText else { return }
         let id = session.session.id
         do {
-            try await session.updateQueuedPrompt(entry, text: draft.message.text)
+            try await session.updateQueuedPrompt(entry, replacing: original, text: draft.message.text)
             if composerDrafts[id]?.editingQueueID == entry { composerDrafts[id]?.finishEditing() }
+        } catch SessionController.SessionError.queueEditConflict {
+            // Keep the edit and its hold. The composer offers recovery against the latest committed queue.
+            session.publishTranscript()
         } catch SessionController.SessionError.invalidState
             where !session.queuedPrompts.contains(where: { $0.id == entry })
         {
@@ -478,7 +522,7 @@ import os
     /// displayed saved session while it is in the list (ADR-0050).
     var canEnd: Bool {
         if let displayedSaved { return canSettle(displayedSaved) }
-        return !closed && !showingSetup && !isLoadingHistory && restored == nil
+        return !closed && !inDraft && !showingBoard && !isLoadingHistory && restored == nil
             && sessions.owners.contains { $0 === owner }
     }
     var canStop: Bool {
@@ -764,7 +808,7 @@ import os
             return displayedSaved.settledAt == nil && displayedSaved.archivedAt == nil
                 ? ("Settle Session", "checkmark.circle") : nil
         }
-        guard restored == nil, let owner else { return nil }
+        guard restored == nil, !inDraft, let owner else { return nil }
         return Self.isStartingUp(owner) ? ("Cancel Startup", "stop.circle") : ("Settle Session", "checkmark.circle")
     }
     /// A session that has not started yet, sign-in included, is cancelled rather than settled.
@@ -776,6 +820,22 @@ import os
         if let displayedSaved { return await settle(displayedSaved) }
         guard let owner else { return }
         if Self.isStartingUp(owner) {
+            if owner.initialDraft != nil { await owner.close() }
+            // Only the window that cancelled may take the message. Keep the row if this window already
+            // has another draft, closed during cleanup, or the attempt failed independently.
+            if let form = owner.initialDraft {
+                guard !closed, owner.state == .ended(.closed), newDraft.prompt.isEmpty else {
+                    await refresh()
+                    return
+                }
+                newDraft = form
+                owner.initialDraft = nil
+                if self.owner === owner, restored == nil, !isLoadingHistory {
+                    self.owner = nil
+                    showLive()
+                    showingSetup = true
+                }
+            }
             await sessions.end(owner)
             await refresh()
         } else {
@@ -785,7 +845,8 @@ import os
     /// A live row settles from its own menu and button, whichever session the window shows, unless a turn runs or a
     /// permission or form waits.
     func canSettle(_ owner: LiveSession) -> Bool {
-        !closed && SessionRow.canSettle(owner.activity) && sessions.owners.contains { $0 === owner }
+        !closed && owner.initialDraft == nil && SessionRow.canSettle(owner.activity)
+            && sessions.owners.contains { $0 === owner }
     }
     func settle(_ owner: LiveSession) async {
         guard canSettle(owner) else { return }
@@ -1021,7 +1082,11 @@ import os
         if target == .board { return showBoard() }
         guard case .session(let id) = target else { return }
         await refresh()
-        if let record = history.first(where: { $0.id == id }) {
+        // An initialize timeout can have an ID without a history record, and a later failure can have
+        // both. The retained attempt is the actionable destination in either case.
+        if let attempt = sessions.owners.first(where: { $0.sessionID == id && $0.initialDraft != nil }) {
+            show(attempt)
+        } else if let record = history.first(where: { $0.id == id }) {
             await showHistory(record)
         } else if let live = sessions.owner(of: id) {
             show(live)
@@ -1070,7 +1135,9 @@ import os
     }
     /// The draft's project: the one picked, else the project of the newest session.
     var selectedDirectory: URL? {
-        draftDirectory ?? recentProjects.first.map { URL(filePath: $0.rootPath, directoryHint: .isDirectory) }
+        if let draftDirectory { return draftDirectory }
+        if draftForm === newDraft, let draftDefaults { return draftDefaults.directory }
+        return recentProjects.first.map { URL(filePath: $0.rootPath, directoryHint: .isDirectory) }
     }
     /// The name the draft's heading shows: the known project at the selected folder, else the folder's name.
     var draftProjectName: String? {
@@ -1085,6 +1152,12 @@ import os
     /// The draft's agent: the one picked while it is still offered, else the catalog's default.
     var selectedAgent: AgentCatalog.Choice? {
         if let draftAgent, record(for: draftAgent) != nil { return draftAgent }
+        // Never silently redirect a pending prompt if its agent disappeared.
+        guard abandonedStart == nil else { return nil }
+        if let pinned = draftDefaults?.agent {
+            guard draftAgent == nil, record(for: pinned) != nil else { return nil }
+            return pinned
+        }
         return catalog?.defaultChoice
     }
     /// No agent is installed or listed and no custom command is picked: the draft asks to add one instead of a message.
@@ -1115,13 +1188,15 @@ import os
         return catalog?.record(for: choice)
     }
     var canStartDraft: Bool {
-        inDraft && !draft.isEmpty && (draftWithoutProject || selectedDirectory != nil)
+        inDraft && abandonedStart?.isStarting != true && !draft.isEmpty
+            && (draftWithoutProject || selectedDirectory != nil)
             && selectedAgent.flatMap(record(for:)) != nil
     }
 
     /// Opens the draft with `project` selected; the typed message and agent stay (ADR-0040). The project of sessions
     /// without a project opens a draft without one (ADR-0048). Either way the checkout is a new worktree (ADR-0043).
     func newSession(in project: ProjectRecord) {
+        showingSetup = true
         defer { draftInProjectFolder = false }
         if isScratch(project) {
             draftWithoutProject = true
@@ -1129,70 +1204,73 @@ import os
             draftDirectory = URL(filePath: project.rootPath, directoryHint: .isDirectory)
             draftWithoutProject = false
         }
-        showingSetup = true
     }
 
     /// Send in the draft: starts the session with the draft as its initial prompt. An empty draft starts nothing.
     func startDraft() {
         guard canStartDraft, let choice = selectedAgent, let agent = record(for: choice) else { return }
-        draftError = nil
-        let directory = draftWithoutProject ? nil : selectedDirectory
-        // Only a session that started is remembered: a failed or cancelled start keeps the last agent (ADR-0040).
-        if let owner = start(
-            directory: directory,
-            inProjectFolder: draftInProjectFolder,
-            agent: agent,
-            initialPrompt: draft,
-            configHints: draftHints
-        ) {
-            let id = ObjectIdentifier(owner)
-            sentConfig[id] = (draftConfig, draftWithoutProject, draftInProjectFolder)
-            owner.onInitialPromptSubmitted = { [weak self, catalog] in
-                catalog?.remember(choice)
-                self?.sentConfig[id] = nil
-            }
+        let retry = abandonedStart
+        let form = draftForm
+        let project = selectedDirectory
+        let hints = draftHints
+        guard
+            let owner = start(
+                directory: draftWithoutProject ? nil : project,
+                inProjectFolder: draftInProjectFolder,
+                agent: agent,
+                initialPrompt: draft,
+                configHints: hints
+            )
+        else { return }
+        if let retry {
+            // Consume the failed attempt once, even if a second window shows it.
+            retry.initialDraft = nil
+            Task { await sessions.end(retry) }
+        } else {
+            newDraft = LiveSession.LaunchDraft()
+            newDraft.directory = form.directory
+            newDraft.agent = form.agent
         }
-        draft = PromptDraft()
-        draftConfig = [:]
-        draftWithoutProject = false
-        draftInProjectFolder = false
+        // Freeze the effective defaults too. Another session can change them before startup fails.
+        form.directory = project
+        form.agent = choice
+        form.error = nil
+        owner.initialDraft = form
+        owner.onInitialPromptSubmitted = { [catalog] in catalog?.remember(choice) }
     }
 
     /// The first message of the session that starts in this window, until its own transcript shows it: the detail
     /// column shows it as the transcript's only row (ADR-0040's amendment of 2026-11-07).
     var heldPrompt: PromptDraft? {
-        guard !closed, !showingSetup, restored == nil, let prompt = owner?.initialPrompt,
+        guard !closed, !showingSetup, restored == nil, owner?.isLive == true, let prompt = owner?.initialPrompt,
             displayed?.transcript.items.isEmpty ?? true
         else { return nil }
         return prompt
     }
 
-    /// The displayed owner was started from the draft and failed or was cancelled before its prompt was submitted.
+    /// The failed form is editable in place, including when there was no session record yet.
     var abandonedStart: LiveSession? {
-        guard !closed, !showingSetup, restored == nil, let owner, owner.initialPrompt != nil, !owner.isLive else {
-            return nil
-        }
+        guard !closed, !showingSetup, !isLoadingHistory, restored == nil, let owner,
+            case .ended = owner.state, owner.initialDraft != nil
+        else { return nil }
         return owner
     }
 
-    /// Returns the draft unchanged, with the error, and ends the owner: the session was not started (ADR-0040).
-    /// A pick the agent no longer offers is dropped, so the next Send works.
-    func returnToDraft() async {
-        guard let owner = abandonedStart, let prompt = owner.initialPrompt else { return }
-        draft = prompt
-        let sent = sentConfig.removeValue(forKey: ObjectIdentifier(owner))
-        let picks = sent?.config ?? [:]
-        draftWithoutProject = sent?.withoutProject ?? false
-        draftInProjectFolder = sent?.inProjectFolder ?? false
-        draftConfig = picks
-        draftConfig = picks.filter { pick in
+    /// Drop stale picks without moving the shared retry form into an observing window.
+    func prepareRetry() {
+        guard let form = abandonedStart?.initialDraft else { return }
+        form.config = form.config.filter { pick in
             draftPills.contains { $0.id == pick.key && draftValue(of: $0) == pick.value }
         }
-        draftError = owner.errorMessage
+    }
+
+    func discardFailedStart(_ failed: LiveSession) async {
+        guard failed === abandonedStart else { return }
+        failed.initialDraft = nil
         self.owner = nil
         showLive()
         showingSetup = true
-        await sessions.end(owner)
+        await sessions.end(failed)
     }
     /// Continues the displayed session, or shows the owner that already has it live (ADR-0017, ADR-0026).
     /// A session the user talks to again is not archived: Continue clears `archivedAt` (ADR-0044).
@@ -1259,15 +1337,26 @@ public final class SessionApplicationDelegate: NSObject, NSApplicationDelegate {
     private var terminating = false
     private var attention: SessionAttention?
     private var mcpSocket: MCPSocket?
-    var confirmQuit: (Int) -> Bool = { count in
+    var confirmQuit: (Int, Bool) -> Bool = { count, hasEdits in
         let alert = NSAlert()
         alert.messageText = "Quit Agenthesia?"
-        alert.informativeText =
-            count == 1
-            ? "1 session is working or needs input. Quitting will end it."
-            : "\(count) sessions are working or need input. Quitting will end them."
-        alert.addButton(withTitle: "Quit")
-        alert.addButton(withTitle: "Cancel")
+        var reasons: [String] = []
+        if count > 0 {
+            reasons.append(
+                count == 1
+                    ? "1 session is working or needs input. Quitting will end it."
+                    : "\(count) sessions are working or need input. Quitting will end them."
+            )
+        }
+        if hasEdits { reasons.append("Quitting will discard unsaved edits to queued messages.") }
+        alert.informativeText = reasons.joined(separator: "\n\n")
+        let quit = alert.addButton(withTitle: hasEdits ? "Discard Edits and Quit" : "Quit")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        if hasEdits {
+            quit.hasDestructiveAction = true
+            quit.keyEquivalent = ""
+            cancel.keyEquivalent = "\r"
+        }
         return alert.runModal() == .alertFirstButtonReturn
     }
     var terminationReply: (NSApplication) -> Void = { $0.reply(toApplicationShouldTerminate: true) }
@@ -1301,13 +1390,14 @@ public final class SessionApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let hasEdits = SessionWindowModel.hasUnsavedQueueEdits(in: sessions)
         // A merge in saved history has no owner but must finish before the app quits.
-        guard !sessions.owners.isEmpty || !sessions.mergingIDs.isEmpty || catalog.signIn != nil else {
+        guard hasEdits || !sessions.owners.isEmpty || !sessions.mergingIDs.isEmpty || catalog.signIn != nil else {
             return .terminateNow
         }
         if !terminating {
             let activeCount = sessions.owners.count { [.working, .needsInput].contains($0.activity) }
-            guard activeCount == 0 || confirmQuit(activeCount) else { return .terminateCancel }
+            guard (activeCount == 0 && !hasEdits) || confirmQuit(activeCount, hasEdits) else { return .terminateCancel }
             terminating = true
             Task {
                 await catalog.closeSignInForQuit()

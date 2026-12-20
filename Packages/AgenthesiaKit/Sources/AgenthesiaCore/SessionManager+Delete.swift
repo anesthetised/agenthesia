@@ -29,25 +29,23 @@ extension SessionManager {
 
     public func deleteSummary(_ session: SessionRecord) async throws -> DeleteSummary {
         let events = try await library.lastEvents()
-        // A session with no event but Unsettles never started.
-        let started = events.recorded.contains(session.id)
+        if let project = try await library.project(id: session.projectID) {
+            if let folder = scratchFolder(of: session, project: project) {
+                return .folder(name: folder.lastPathComponent, files: Self.fileCount(in: folder))
+            }
+            // A recorded merge can leave a worktree with new work. Check the same path delete will remove.
+            if let worktree = worktree(of: session, project: project),
+                FileManager.default.fileExists(atPath: worktree.directory.path)
+            {
+                return .worktree(try? await discardSummary(session))
+            }
+        }
         switch events.outcomes[session.id] {
         case .merged: return .merged
         case .discarded: return .discarded
-        case nil: break
+        // A session with no event but Unsettles never started.
+        case nil: return events.recorded.contains(session.id) ? .history : .failedToStart
         }
-        guard let project = try await library.project(id: session.projectID) else {
-            return started ? .history : .failedToStart
-        }
-        if let folder = scratchFolder(of: session, project: project) {
-            return .folder(name: folder.lastPathComponent, files: Self.fileCount(in: folder))
-        }
-        if let worktree = worktree(of: session, project: project),
-            FileManager.default.fileExists(atPath: worktree.directory.path)
-        {
-            return .worktree(try? await discardSummary(session))
-        }
-        return started ? .history : .failedToStart
     }
 
     /// Deletes a saved session for good (ADR-0044). Its files go first: a worktree Agenthesia created, under
@@ -68,7 +66,7 @@ extension SessionManager {
             } else if let worktree = worktree(of: session, project: project) {
                 let outcome = try await library.worktreeOutcomes()[id]
                 let exists = FileManager.default.fileExists(atPath: worktree.directory.path)
-                // A discarded or merged worktree is gone; a project removed by hand leaves nothing to run Git in.
+                // Skip an already removed worktree or a missing project with no worktree left.
                 if exists || (outcome == nil && FileManager.default.fileExists(atPath: project.rootPath)) {
                     try await SessionWorkspace.remove(worktree)
                 }

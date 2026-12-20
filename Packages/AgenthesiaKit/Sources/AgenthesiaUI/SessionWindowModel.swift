@@ -159,13 +159,16 @@ import os
         showingReview = true
     }
 
-    /// ⌥⌘V needs the review pane and a selected file.
+    /// ⌥⌘V needs the review pane to be showing the selected file.
     var canMarkViewed: Bool {
-        isReviewShown && review?.selectedPath != nil && review?.isShowingPreviousVersion == false
+        isReviewShown && review?.canMarkSelectedViewed == true
     }
 
     /// ⌥⌘V: marks the selected file viewed and moves to the next unviewed one.
-    func markViewedAndAdvance() { review?.markSelectedViewedAndAdvance() }
+    func markViewedAndAdvance() {
+        guard isReviewShown else { return }
+        review?.markSelectedViewedAndAdvance()
+    }
 
     /// The review's diff, which alone knows its selection (ADR-0041); it sets itself here when it is made.
     @ObservationIgnored weak var reviewDiff: DiffTextView?
@@ -563,26 +566,32 @@ import os
         let session: SessionRecord
         /// Nil when Git could not count what would be lost; the alert still warns.
         let summary: SessionManager.DiscardSummary?
-        /// The base branch of a merge whose worktree is left over; nothing of it is lost.
-        var mergedInto: String?
         var id: UUID { session.id }
 
         var title: String { "Discard the worktree of “\(session.title ?? "New Session")”?" }
         var message: String {
-            if let mergedInto {
-                return
-                    "Its changes are already merged into \(mergedInto). The leftover worktree and its branch will be removed."
-            }
-            guard let summary else {
-                return "Its uncommitted files and the commits on its branch will be deleted. This cannot be undone."
-            }
-            let files =
-                summary.uncommittedFiles == 1 ? "1 uncommitted file" : "\(summary.uncommittedFiles) uncommitted files"
-            let commits = summary.commits == 1 ? "1 commit" : "\(summary.commits) commits"
-            let deleted = "\(files) and \(commits) on \(summary.branch) will be deleted. This cannot be undone."
-            guard let remote = summary.remoteBranch else { return deleted }
+            let deleted = Self.removalMessage(summary) + " This cannot be undone."
+            guard let remote = summary?.remoteBranch else { return deleted }
             return deleted + " The remote branch \(remote) and any pull request from it are not touched."
         }
+
+        static func removalMessage(_ summary: SessionManager.DiscardSummary?, deletingSession: Bool = false) -> String {
+            guard let summary else {
+                return "Git could not check the worktree. The worktree and session branch will be deleted. "
+                    + "You may lose uncommitted files and unmerged commits."
+            }
+            let files = count(summary.uncommittedFiles, "uncommitted file")
+            guard let commits = summary.commits else {
+                return "The remaining worktree has \(files). The worktree and session branch \(summary.branch) "
+                    + "will be deleted. Any changes or commits outside the merge will be lost."
+            }
+            let work = "\(files) and \(count(commits, "commit")) on \(summary.branch)"
+            return deletingSession
+                ? "This session still has a worktree with \(work); they will be deleted."
+                : "\(work) will be deleted."
+        }
+
+        static func count(_ value: Int, _ noun: String) -> String { value == 1 ? "1 \(noun)" : "\(value) \(noun)s" }
     }
 
     /// The displayed session as history has it, when it is saved and not live. Archive applies to it only: a live
@@ -614,12 +623,9 @@ import os
                 switch summary {
                 case .merged: "This session was merged."
                 case .discarded: "This session was discarded."
-                case .worktree(let lost?):
-                    "This session still has a worktree with \(Self.count(lost.uncommittedFiles, "uncommitted file")) "
-                        + "and \(Self.count(lost.commits, "commit")) on \(lost.branch); they will be deleted."
-                case .worktree(nil): "This session still has a worktree; it and its branch will be deleted."
+                case .worktree(let summary): PendingDiscard.removalMessage(summary, deletingSession: true)
                 case .folder(let name, let files):
-                    "Its folder “\(name)” with \(Self.count(files, "file")) will be moved to the Trash."
+                    "Its folder “\(name)” with \(PendingDiscard.count(files, "file")) will be moved to the Trash."
                 case .failedToStart: "This session failed to start."
                 case .history: nil
                 }
@@ -627,8 +633,6 @@ import os
             return [state, images, "Its history will be deleted. This cannot be undone."].compactMap(\.self)
                 .joined(separator: " ")
         }
-
-        static func count(_ value: Int, _ noun: String) -> String { value == 1 ? "1 \(noun)" : "\(value) \(noun)s" }
     }
 
     /// Says what deleting a saved session takes with it and asks for confirmation (ADR-0044).
@@ -830,10 +834,6 @@ import os
     /// Counts what would be lost and asks for confirmation.
     func requestDiscard(_ session: SessionRecord) async {
         guard canDiscard(session) else { return }
-        if case .merged(_, let base) = outcome(of: session.id) {
-            pendingDiscard = PendingDiscard(session: session, summary: nil, mergedInto: base)
-            return
-        }
         let summary: SessionManager.DiscardSummary?
         do { summary = try await sessions.discardSummary(session) } catch let error as SessionManager.DiscardError {
             showAlert("Cannot Discard the Worktree", error)
@@ -1005,13 +1005,14 @@ import os
             projects = try await library.projects()
             (outcomes, lastActivity) = (events.outcomes, events.activity)
             leftoverWorktrees = Set(
-                history.filter {
-                    if case .merged = outcomes[$0.id] {
-                        FileManager.default.fileExists(atPath: $0.workingDirectory)
-                    } else {
-                        false
-                    }
-                }.map(\.id)
+                history.compactMap { session in
+                    guard case .merged = outcomes[session.id],
+                        let project = projects.first(where: { $0.id == session.projectID }),
+                        let worktree = sessions.worktree(of: session, project: project),
+                        FileManager.default.fileExists(atPath: worktree.directory.path)
+                    else { return nil }
+                    return session.id
+                }
             )
             errorMessage = nil
         } catch { errorMessage = error.localizedDescription }

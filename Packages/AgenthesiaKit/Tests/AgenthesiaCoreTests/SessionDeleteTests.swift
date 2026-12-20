@@ -90,7 +90,7 @@ extension WorktreeDiscardTests {
         #expect(try await isGone(session, in: manager))
     }
 
-    @Test func aDiscardedOrMergedSessionLosesOnlyItsHistory() async throws {
+    @Test func deletingAMergedSessionAlsoAccountsForAnyRemainingWorktree() async throws {
         let fixture = try await fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let manager = fixture.manager
@@ -111,8 +111,13 @@ extension WorktreeDiscardTests {
             [SessionEvent.worktreeRemoved(.merged(commit: "abc", into: "main")).storedEvent()],
             to: merged.id
         )
-        #expect(try await manager.deleteSummary(merged) == .merged)
         // A merge whose removal failed leaves its worktree; deleting removes it too.
+        #expect(
+            try await manager.deleteSummary(merged)
+                == .worktree(
+                    .init(uncommittedFiles: 0, commits: nil, branch: SessionWorkspace.legacyBranchName(for: id))
+                )
+        )
         try await manager.delete(merged)
         #expect(try await isGone(merged, in: manager))
         #expect(manager.logs[merged.id] == nil)

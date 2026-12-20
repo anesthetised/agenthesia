@@ -15,7 +15,7 @@ struct SessionReviewDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let path = review.document?.path ?? review.selectedPath {
+            if let path = review.previewFailure?.path ?? review.document?.path ?? review.selectedPath {
                 HStack {
                     Text(path).font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(path)
                     Spacer(minLength: 8)
@@ -54,7 +54,11 @@ struct SessionReviewDetail: View {
         }
         .task(id: Selection(path: review.selectedPath, revision: review.revision)) { await review.loadSelection() }
         .task(id: review.document) { await render() }
-        .onDisappear { review.renderedDocument = nil }
+        .onChange(of: review.previewFailure, initial: true) { _, failure in review.renderedFailure = failure }
+        .onDisappear {
+            review.renderedDocument = nil
+            review.renderedFailure = nil
+        }
     }
 
     private func render() async {
@@ -64,7 +68,7 @@ struct SessionReviewDetail: View {
             return
         }
         let rendered = await RenderedDiff.make(document)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, review.document == document else { return }
         diff = rendered
         review.renderedDocument = document
     }

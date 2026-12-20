@@ -1,4 +1,5 @@
 import ACP
+import Foundation
 import JSONRPC
 import Testing
 
@@ -79,8 +80,29 @@ struct PermissionCommandTests {
             #expect(PermissionCommand.explicitCommand(of: command) == nil)
             #expect(PermissionCommand.of(command) == "git push --force")
         }
-        let ambiguous = call(rawInput: ["command": "git", "args": "--help"])
-        #expect(PermissionCommand.explicitCommand(of: ambiguous) == nil)
+        let shell = call(rawInput: ["command": "sh", "args": ["-c", "echo hello"]])
+        #expect(PermissionCommand.of(shell) == "sh -c 'echo hello'")
+    }
+
+    @Test func ambiguousCommandsPreserveEveryCommandFieldWithoutGuessing() throws {
+        let inputs: [JSONValue] = [
+            ["command": "git", "args": "push --force"],
+            ["command": ["git", "push"], "arguments": ["--force"]],
+            ["command": "git", "args": ["status"], "arguments": "push", "argv": ["--force"]],
+            ["command": "git", "argv": ["push", 1, "--force"]],
+            ["command": "git", "args": .null],
+            ["args": ["git", "push", "--force"]],
+            ["command": ["git", 1, "push"]],
+            ["command": 3],
+        ]
+        for input in inputs {
+            var fields = try #require(input.objectValue)
+            fields["description"] = "Unrelated"
+            let operation = call(title: "Shell", content: [text("git status")], rawInput: .object(fields))
+            #expect(PermissionCommand.explicitCommand(of: operation) == nil)
+            let preview = try #require(PermissionCommand.of(operation))
+            #expect(try JSONDecoder.rpc.decode(JSONValue.self, from: Data(preview.utf8)) == input)
+        }
     }
 
     @Test func aStructuredCommandExcludesDescriptionsAndBlankInput() {
@@ -99,12 +121,11 @@ struct PermissionCommandTests {
             rawInput: ["command": "raw"]
         )
         #expect(PermissionCommand.of(all) == "raw")
-        // Not a string or an array of strings: the next source.
+        // Without command fields, fall back to text and then the title.
         #expect(
-            PermissionCommand.of(call(title: "Title", content: [text("Content")], rawInput: ["command": 3]))
+            PermissionCommand.of(call(title: "Title", content: [text("Content")], rawInput: ["cwd": "/tmp"]))
                 == "Content"
         )
-        #expect(PermissionCommand.of(call(title: "Title", rawInput: ["command": ["a", 1]])) == "Title")
         #expect(
             PermissionCommand.of(call(title: "Title", content: [.diff(.init(path: "a", oldText: nil, newText: ""))]))
                 == "Title"

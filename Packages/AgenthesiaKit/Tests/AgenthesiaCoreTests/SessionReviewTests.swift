@@ -117,6 +117,7 @@ import Testing
         let review = SessionReview(session: fixture.session, root: fixture.root)
         await review.refresh()
         await review.loadSelection()
+        review.renderedDocument = review.document
         review.hasSelection = true
         try fixture.write("revised again\n", "a")
         // Even before a filesystem event reaches Review, the new version cannot receive the mark.
@@ -129,7 +130,6 @@ import Testing
         review.toggleViewed("a")
         review.markSelectedViewedAndAdvance()
         #expect(review.viewedCount == 0 && review.selectedPath == "a")
-        review.renderedDocument = review.document
         review.showLatest()
         // The new document is available but its diff has not yet been rendered.
         review.markSelectedViewedAndAdvance()
@@ -141,6 +141,83 @@ import Testing
         // Another keypress before the second file loads must not skip it.
         review.markSelectedViewedAndAdvance()
         #expect(review.selectedPath == "b" && !review.viewed.isViewed("b"))
+    }
+
+    @Test func advancingFromABinaryFileWaitsForTheNextPreview() async throws {
+        let fixture = try await SessionReviewFixture()
+        defer { fixture.remove() }
+        try fixture.write("base\n", "base")
+        try await fixture.commit()
+        try Data([0, 1]).write(to: fixture.root.appending(path: "a"))
+        try fixture.write("text\n", "b")
+        try Data([0, 2]).write(to: fixture.root.appending(path: "c"))
+        let review = SessionReview(session: fixture.session, root: fixture.root)
+        await review.refresh()
+        await review.loadSelection()
+        let failure = try #require(review.previewFailure)
+        #expect(!review.canMarkSelectedViewed)
+        review.renderedFailure = failure
+        review.markSelectedViewedAndAdvance()
+        #expect(review.viewed.isViewed("a") && review.selectedPath == "b")
+        // A second keypress arrives before the view starts reading b.
+        #expect(!review.canMarkSelectedViewed && review.canToggleViewed("b"))
+        review.markSelectedViewedAndAdvance()
+        #expect(review.selectedPath == "b" && !review.viewed.isViewed("b"))
+        await review.loadSelection()
+        review.renderedFailure = nil
+        review.markSelectedViewedAndAdvance()
+        #expect(review.selectedPath == "b" && !review.viewed.isViewed("b"))
+        review.renderedDocument = review.document
+        review.markSelectedViewedAndAdvance()
+        #expect(review.viewed.isViewed("b") && review.selectedPath == "c")
+        await review.loadSelection()
+        review.renderedDocument = nil
+        // The same message for a different file cannot stand in for c's preview.
+        review.renderedFailure = failure
+        #expect(review.documentError == failure.message && !review.canMarkSelectedViewed)
+        review.renderedFailure = review.previewFailure
+        review.markSelectedViewedAndAdvance()
+        #expect(review.viewedCount == 3)
+    }
+
+    @Test(arguments: [false, true])
+    func aFailedPreviewCannotMarkAReplacement(binaryBase: Bool) async throws {
+        let fixture = try await SessionReviewFixture()
+        defer { fixture.remove() }
+        let binary = Data([0, 1])
+        let text = Data("text\n".utf8)
+        let file = fixture.root.appending(path: "a")
+        try (binaryBase ? binary : text).write(to: file)
+        try await fixture.commit()
+        try (binaryBase ? text : binary).write(to: file)
+        try fixture.write("other\n", "b")
+        let review = SessionReview(session: fixture.session, root: fixture.root)
+        await review.refresh()
+        await review.loadSelection()
+        let failure = try #require(review.previewFailure)
+        review.renderedFailure = failure
+        #expect(review.canMarkSelectedViewed)
+
+        try fixture.write("replacement\n", "a")
+        review.toggleViewed("a")
+        #expect(review.viewedCount == 0)
+        review.markSelectedViewedAndAdvance()
+        #expect(review.viewedCount == 0 && review.selectedPath == "a")
+
+        await review.refresh()
+        await review.loadSelection()
+        // A binary base gives the same error again, but the view still shows the previous revision.
+        if binaryBase {
+            #expect(review.documentError == failure.message)
+        } else {
+            #expect(review.document?.new == "replacement\n")
+        }
+        #expect(review.isShowingPreviousVersion && !review.canMarkSelectedViewed)
+        #expect(!review.canToggleViewed("a") && review.canToggleViewed("b"))
+        review.renderedFailure = review.previewFailure
+        review.renderedDocument = review.document
+        review.markSelectedViewedAndAdvance()
+        #expect(review.viewed.isViewed("a") && review.selectedPath == "b")
     }
 
     @Test func aTrackedFileRemovedOnlyFromTheIndexHasOneReviewRow() async throws {
@@ -230,8 +307,12 @@ import Testing
         review.toggleViewed("missing")
         #expect(review.viewedCount == 0)
         review.toggleViewed("b")
+        await review.loadSelection()
+        review.renderedDocument = review.document
         review.markSelectedViewedAndAdvance()
         #expect(review.viewed.isViewed("a") && review.selectedPath == "c")
+        await review.loadSelection()
+        review.renderedDocument = review.document
         review.markSelectedViewedAndAdvance()
         #expect(review.viewedCount == 3 && review.selectedPath == "c")
         // Marking again does not unmark.

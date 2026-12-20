@@ -43,7 +43,7 @@ import Testing
         let table = try #require(descendant(NSTableView.self, in: host))
         #expect(table.numberOfRows == 2)
         #expect(review.changes.map(\.path) == ["binary", "text"])
-        await settle(host) { review.documentError != nil }
+        await settle(host) { review.canMarkSelectedViewed }
         #expect(review.documentError == SessionFileDocument.Failure.notText.localizedDescription)
         // The native list's selection is also the path loaded for keyboard navigation.
         let down = try #require(
@@ -74,7 +74,7 @@ import Testing
         #expect(descendant(DiffTextView.self, in: host) === text)
         #expect(review.selectedPath == "text")
         review.selectedPath = "binary"
-        await settle(host) { table.selectedRow == 0 && review.documentError != nil }
+        await settle(host) { table.selectedRow == 0 && review.documentError != nil && review.canMarkSelectedViewed }
         #expect(table.selectedRow == 0)
         // The list takes at most a third of the pane.
         #expect(try #require(table.enclosingScrollView).frame.height <= 500 / 3 + 1)
@@ -162,8 +162,10 @@ import Testing
         // The pane re-renders from the shared marks without losing its list or selection.
         review.toggleViewed("a")
         #expect(review.viewedSummary == "1 of 2 viewed")
+        await settle(host) { review.canMarkSelectedViewed }
         review.markSelectedViewedAndAdvance()
         #expect(review.selectedPath == "b" && review.viewedSummary == "1 of 2 viewed")
+        await settle(host) { review.canMarkSelectedViewed }
         review.markSelectedViewedAndAdvance()
         #expect(review.viewedSummary == "2 of 2 viewed")
         review.toggleViewed("a")
@@ -199,6 +201,10 @@ import Testing
         model.toggleReview()
         let first = try #require(model.review)
         await first.refresh()
+        #expect(!model.canMarkViewed)
+        await first.loadSelection()
+        #expect(!model.canMarkViewed)
+        first.renderedDocument = first.document
         #expect(model.canMarkViewed)
         model.markViewedAndAdvance()
         #expect(first.viewedCount == 1)

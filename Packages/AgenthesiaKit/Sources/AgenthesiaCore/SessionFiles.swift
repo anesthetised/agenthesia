@@ -20,7 +20,7 @@ public final class SessionFiles {
     public private(set) var changeStats = ChangeStats()
     /// Paths of the latest published index, which transcript inline code can link to (ADR-0025).
     public private(set) var indexedPaths: Set<String> = []
-    /// Changes whenever `indexedPaths` is published, so views compare it instead of the paths.
+    /// Advances when the index is published, and on failed nested scans so Review still refreshes.
     public private(set) var indexRevision = 0
     public private(set) var selectedPath: String?
     /// The one-based line a transcript link asked for in `selectedPath`.
@@ -36,6 +36,7 @@ public final class SessionFiles {
     public private(set) var isSearching = false
     public private(set) var query = ""
     public private(set) var sessionID: UUID?
+    @ObservationIgnored private var repositoryRoot: URL?
     @ObservationIgnored private var attached = false
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var selection = UUID()
@@ -74,14 +75,21 @@ public final class SessionFiles {
         let token = generation
         defer { if generation == token, !attached { close() } }
         let directory = URL(filePath: session.workingDirectory)
-        let root: URL = await withCheckedContinuation { continuation in
+        let folder = worktree?.subdirectory
+        let gitRoot = worktree?.directory ?? directory
+        if let worktree {
+            let expected = folder.map { worktree.directory.appending(path: $0) } ?? worktree.directory
+            guard expected.path == directory.standardizedFileURL.path else { return }
+        }
+        let base: URL = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: ScopedFileAccess(roots: [directory]).roots[0])
+                continuation.resume(returning: ScopedFileAccess(roots: [gitRoot]).roots[0])
             }
         }
         guard isCurrent(token) else { return }
-        self.root = root
-        // Watch the entire worktree for Review. Browsing, Changed and file reads keep the session root.
+        // Validate the repository independently. A replacement symlink must block browsing but not Review.
+        repositoryRoot = base
+        root = folder.map { base.appending(path: $0) } ?? base
         self.worktree = worktree
         baseRevision = session.baseRevision
         // The first scan also starts watching.
@@ -105,7 +113,7 @@ public final class SessionFiles {
     }
 
     public func refresh() async {
-        guard let root else { return }
+        guard let root, let repositoryRoot else { return }
         if let scan { needsRefresh = true; await scan.value; return }
         let token = generation
         let task = Task { [weak self] in
@@ -114,7 +122,7 @@ public final class SessionFiles {
             repeat {
                 self.needsRefresh = false
                 self.lastScan = .now
-                await self.scanOnce(root, token: token)
+                await self.scanOnce(root, gitRoot: repositoryRoot, token: token)
                 guard self.needsRefresh, self.isCurrent(token) else { break }
                 do { try await Task.sleep(for: self.delayBeforeNextScan(atLeast: .zero)) } catch { break }
             } while self.needsRefresh && self.isCurrent(token)
@@ -128,13 +136,14 @@ public final class SessionFiles {
         return max(minimum, lastScan + scanInterval - .now)
     }
 
-    private func scanOnce(_ root: URL, token: UUID) async {
+    private func scanOnce(_ root: URL, gitRoot: URL, token: UUID) async {
         // Only a scan without published files is loading; background refreshes keep the current state visible.
         isLoadingIndex = index == nil
+        // Review and its watcher cover the worktree. Browsing and Changed stay in the session folder.
         let git: Bool
         do {
-            guard await Self.rootIsUnchanged(root) else { throw SessionFileDocument.Failure.outsideScope }
-            git = try await SessionFileChanges.isGitRepository(in: root)
+            guard await Self.rootIsUnchanged(gitRoot) else { throw SessionFileDocument.Failure.outsideScope }
+            git = try await SessionFileChanges.isGitRepository(in: gitRoot)
         } catch {
             if isCurrent(token) { fail(error, changes: true) }
             return
@@ -147,9 +156,12 @@ public final class SessionFiles {
             changesError = nil
             watcher?.close(); watcher = nil
         }
-        await watch(worktree?.directory ?? root, token: token)
+        await watch(gitRoot, token: token)
         guard isCurrent(token) else { return }
         do {
+            if root != gitRoot {
+                guard await Self.rootIsUnchanged(root) else { throw SessionFileDocument.Failure.outsideScope }
+            }
             let updated = try await indexLoader(root, git)
             // A scan can suspend while the pathname is replaced; validate again before publishing.
             let stillOriginalRoot = await Self.rootIsUnchanged(root)
@@ -205,7 +217,8 @@ public final class SessionFiles {
         search?.cancel(); search = nil
         isSearching = false
         index = nil; matches = []; isLoadingIndex = false
-        if !indexedPaths.isEmpty { indexedPaths = []; indexRevision += 1 }
+        // Review still needs each refresh while the session folder is missing.
+        if !indexedPaths.isEmpty || worktree?.subdirectory != nil { indexedPaths = []; indexRevision += 1 }
         if changes { changedPaths = []; changeStats = ChangeStats(); changesError = indexError }
     }
 
@@ -290,7 +303,7 @@ public final class SessionFiles {
         invalidation?.cancel(); invalidation = nil
         search?.cancel(); search = nil
         closeDocument()
-        worktree = nil; root = nil; baseRevision = nil; isGitRepository = false
+        worktree = nil; root = nil; repositoryRoot = nil; baseRevision = nil; isGitRepository = false
         matches = []; changedPaths = []; changeStats = ChangeStats(); index = nil; query = ""
         if !indexedPaths.isEmpty { indexedPaths = []; indexRevision += 1 }
         lastScan = nil; indexError = nil; changesError = nil; watchError = nil; isLoadingIndex = false;

@@ -178,13 +178,16 @@ import os
         showingReview = true
     }
 
-    /// ⌥⌘V needs the review pane and a selected file.
+    /// ⌥⌘V needs the review pane to be showing the selected file.
     var canMarkViewed: Bool {
-        isReviewShown && review?.selectedPath != nil && review?.isShowingPreviousVersion == false
+        isReviewShown && review?.canMarkSelectedViewed == true
     }
 
     /// ⌥⌘V: marks the selected file viewed and moves to the next unviewed one.
-    func markViewedAndAdvance() { review?.markSelectedViewedAndAdvance() }
+    func markViewedAndAdvance() {
+        guard isReviewShown else { return }
+        review?.markSelectedViewedAndAdvance()
+    }
 
     /// The review's diff, which alone knows its selection (ADR-0041); it sets itself here when it is made.
     @ObservationIgnored weak var reviewDiff: DiffTextView?
@@ -233,6 +236,11 @@ import os
     var library: SessionLibrary { sessions.library }
     /// A failed launch can have a controller, but its retry form has no active transcript or files.
     var displayed: SessionController? { abandonedStart == nil ? restored ?? owner?.controller : nil }
+    /// Retry acknowledges a failed launch even though it has no transcript.
+    func shownSessionID(appearsActive: Bool) -> UUID? {
+        guard appearsActive, !closed, !showingSetup else { return nil }
+        return abandonedStart?.sessionID ?? displayed?.session.id
+    }
     /// The end of the live session's unseen result, which the transcript watches for while the window appears active
     /// (ADR-0026's amendment).
     func unseenResult(appearsActive: Bool) -> Int64? {
@@ -357,7 +365,7 @@ import os
             find.reveal = .init(item: item)
         }
     }
-    /// Quit checks all windows, including one showing Overview with an edit in a background session.
+    /// An edit can belong to a background session, even in a window showing Overview.
     private static let windows = NSHashTable<SessionWindowModel>.weakObjects()
     static func hasUnsavedQueueEdits(in sessions: SessionManager) -> Bool {
         windows.allObjects.contains { $0.sessions === sessions && $0.hasUnsavedQueueEdits }
@@ -365,6 +373,23 @@ import os
 
     var hasUnsavedQueueEdits: Bool {
         !closed && composerDrafts.values.contains(where: \.hasUnsavedQueueEdit)
+    }
+
+    /// Recheck at confirmation too. Another window can start editing while a sheet is open.
+    private func canFinishSession(_ id: UUID, mergeRequest: MergeRequest? = nil) -> Bool {
+        guard
+            Self.windows.allObjects.contains(where: {
+                $0.sessions === sessions && !$0.closed && $0.composerDrafts[id]?.hasUnsavedQueueEdit == true
+            })
+        else { return true }
+        let message = "Save or cancel the queued message edit in the window where you started it, then try again."
+        if let mergeRequest {
+            mergeRequest.failure = .blocked(message)
+        } else {
+            alertTitle = "Unsaved Queue Edit"
+            alertMessage = message
+        }
+        return false
     }
 
     /// A window can be correcting messages in several sessions at once.
@@ -607,26 +632,32 @@ import os
         let session: SessionRecord
         /// Nil when Git could not count what would be lost; the alert still warns.
         let summary: SessionManager.DiscardSummary?
-        /// The base branch of a merge whose worktree is left over; nothing of it is lost.
-        var mergedInto: String?
         var id: UUID { session.id }
 
         var title: String { "Discard the worktree of “\(session.title ?? "New Session")”?" }
         var message: String {
-            if let mergedInto {
-                return
-                    "Its changes are already merged into \(mergedInto). The leftover worktree and its branch will be removed."
-            }
-            guard let summary else {
-                return "Its uncommitted files and the commits on its branch will be deleted. This cannot be undone."
-            }
-            let files =
-                summary.uncommittedFiles == 1 ? "1 uncommitted file" : "\(summary.uncommittedFiles) uncommitted files"
-            let commits = summary.commits == 1 ? "1 commit" : "\(summary.commits) commits"
-            let deleted = "\(files) and \(commits) on \(summary.branch) will be deleted. This cannot be undone."
-            guard let remote = summary.remoteBranch else { return deleted }
+            let deleted = Self.removalMessage(summary) + " This cannot be undone."
+            guard let remote = summary?.remoteBranch else { return deleted }
             return deleted + " The remote branch \(remote) and any pull request from it are not touched."
         }
+
+        static func removalMessage(_ summary: SessionManager.DiscardSummary?, deletingSession: Bool = false) -> String {
+            guard let summary else {
+                return "Git could not check the worktree. The worktree and session branch will be deleted. "
+                    + "You may lose uncommitted files and unmerged commits."
+            }
+            let files = count(summary.uncommittedFiles, "uncommitted file")
+            guard let commits = summary.commits else {
+                return "The remaining worktree has \(files). The worktree and session branch \(summary.branch) "
+                    + "will be deleted. Any changes or commits outside the merge will be lost."
+            }
+            let work = "\(files) and \(count(commits, "commit")) on \(summary.branch)"
+            return deletingSession
+                ? "This session still has a worktree with \(work); they will be deleted."
+                : "\(work) will be deleted."
+        }
+
+        static func count(_ value: Int, _ noun: String) -> String { value == 1 ? "1 \(noun)" : "\(value) \(noun)s" }
     }
 
     /// The displayed session as history has it, when it is saved and not live. Archive applies to it only: a live
@@ -658,12 +689,9 @@ import os
                 switch summary {
                 case .merged: "This session was merged."
                 case .discarded: "This session was discarded."
-                case .worktree(let lost?):
-                    "This session still has a worktree with \(Self.count(lost.uncommittedFiles, "uncommitted file")) "
-                        + "and \(Self.count(lost.commits, "commit")) on \(lost.branch); they will be deleted."
-                case .worktree(nil): "This session still has a worktree; it and its branch will be deleted."
+                case .worktree(let summary): PendingDiscard.removalMessage(summary, deletingSession: true)
                 case .folder(let name, let files):
-                    "Its folder “\(name)” with \(Self.count(files, "file")) will be moved to the Trash."
+                    "Its folder “\(name)” with \(PendingDiscard.count(files, "file")) will be moved to the Trash."
                 case .failedToStart: "This session failed to start."
                 case .history: nil
                 }
@@ -671,13 +699,12 @@ import os
             return [state, images, "Its history will be deleted. This cannot be undone."].compactMap(\.self)
                 .joined(separator: " ")
         }
-
-        static func count(_ value: Int, _ noun: String) -> String { value == 1 ? "1 \(noun)" : "\(value) \(noun)s" }
     }
 
     /// Says what deleting a saved session takes with it and asks for confirmation (ADR-0044).
     func requestDelete(_ record: SessionRecord) async {
         guard !closed, savedSessions.contains(where: { $0.id == record.id }) else { return }
+        guard canFinishSession(record.id) else { return }
         do {
             let summary = try await sessions.deleteSummary(record)
             guard !closed else { return }
@@ -691,6 +718,7 @@ import os
     /// Deletes the confirmed session; every window refreshes, and one that showed it returns to the draft.
     func confirmDelete(_ pending: PendingDelete) async {
         pendingDelete = nil
+        guard canFinishSession(pending.session.id) else { return }
         do { try await sessions.delete(pending.session) } catch { showAlert("Cannot Delete the Session", error) }
         await refresh()
     }
@@ -839,7 +867,7 @@ import os
             await sessions.end(owner)
             await refresh()
         } else {
-            await writeSettled { try await sessions.settle(owner) }
+            await writeSettled(owner.sessionID) { try await sessions.settle(owner) }
         }
     }
     /// A live row settles from its own menu and button, whichever session the window shows, unless a turn runs or a
@@ -850,7 +878,7 @@ import os
     }
     func settle(_ owner: LiveSession) async {
         guard canSettle(owner) else { return }
-        await writeSettled { try await sessions.settle(owner) }
+        await writeSettled(owner.sessionID) { try await sessions.settle(owner) }
     }
     /// A saved row in the list settles at once; archived and settled ones are not in the list (ADR-0050).
     func canSettle(_ record: SessionRecord) -> Bool {
@@ -859,7 +887,7 @@ import os
     }
     func settle(_ record: SessionRecord) async {
         guard canSettle(record) else { return }
-        await writeSettled { try await sessions.settle(record.id) }
+        await writeSettled(record.id) { try await sessions.settle(record.id) }
     }
     /// Unsettle Session on a Settled row: back to the list without starting the agent. A merged or discarded session
     /// keeps its outcome (ADR-0032's amendment).
@@ -872,7 +900,8 @@ import os
         do { try await sessions.unsettle(record.id) } catch { showAlert("Cannot Unsettle the Session", error) }
         await refresh()
     }
-    private func writeSettled(_ write: () async throws -> Void) async {
+    private func writeSettled(_ id: UUID?, _ write: () async throws -> Void) async {
+        if let id, !canFinishSession(id) { return }
         do { try await write() } catch { showAlert("Cannot Settle the Session", error) }
         await refresh()
     }
@@ -890,11 +919,7 @@ import os
 
     /// Counts what would be lost and asks for confirmation.
     func requestDiscard(_ session: SessionRecord) async {
-        guard canDiscard(session) else { return }
-        if case .merged(_, let base) = outcome(of: session.id) {
-            pendingDiscard = PendingDiscard(session: session, summary: nil, mergedInto: base)
-            return
-        }
+        guard canDiscard(session), canFinishSession(session.id) else { return }
         let summary: SessionManager.DiscardSummary?
         do { summary = try await sessions.discardSummary(session) } catch let error as SessionManager.DiscardError {
             showAlert("Cannot Discard the Worktree", error)
@@ -908,6 +933,7 @@ import os
     func confirmDiscard(_ pending: PendingDiscard) async {
         pendingDiscard = nil
         let id = pending.session.id
+        guard canFinishSession(id) else { return }
         let shown = displayed?.session.id == id || owner?.sessionID == id
         do { try await sessions.discard(pending.session) } catch { showAlert("Cannot Discard the Worktree", error) }
         await refreshShowing(id, shown: shown)
@@ -915,7 +941,7 @@ import os
 
     /// Opens the merge sheet for the displayed session, then asks Git what blocks the merge.
     func requestMerge() async {
-        guard canMerge, let displayed else { return }
+        guard canMerge, let displayed, canFinishSession(displayed.session.id) else { return }
         let request = MergeRequest(
             session: displayed.session,
             message: displayed.transcript.mergeMessage,
@@ -929,7 +955,7 @@ import os
     /// Merges; failures stay in the sheet so the message is kept for another attempt. After the commit exists the
     /// sheet and the review pane close, and a window showing the session shows it read-only with the outcome.
     func confirmMerge(_ request: MergeRequest) async {
-        guard request.canMerge else { return }
+        guard request.canMerge, canFinishSession(request.id, mergeRequest: request) else { return }
         request.isMerging = true
         request.failure = nil
         defer { request.isMerging = false }
@@ -1066,13 +1092,14 @@ import os
             projects = try await library.projects()
             (outcomes, lastActivity) = (events.outcomes, events.activity)
             leftoverWorktrees = Set(
-                history.filter {
-                    if case .merged = outcomes[$0.id] {
-                        FileManager.default.fileExists(atPath: $0.workingDirectory)
-                    } else {
-                        false
-                    }
-                }.map(\.id)
+                history.compactMap { session in
+                    guard case .merged = outcomes[session.id],
+                        let project = projects.first(where: { $0.id == session.projectID }),
+                        let worktree = sessions.worktree(of: session, project: project),
+                        FileManager.default.fileExists(atPath: worktree.directory.path)
+                    else { return nil }
+                    return session.id
+                }
             )
             errorMessage = nil
         } catch { errorMessage = error.localizedDescription }

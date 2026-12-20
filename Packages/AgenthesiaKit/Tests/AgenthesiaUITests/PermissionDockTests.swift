@@ -81,6 +81,21 @@ import Testing
         #expect(try #require(DockedPermission([request(long)])).announcement.count < 260)
     }
 
+    @Test func theCardShowsSeparateArgumentsBeforeOfferingPersistentApproval() throws {
+        var pending = request(.init(toolCallId: "run", title: "Shell", kind: .execute))
+        pending.toolCall.rawInput = ["command": "git", "args": "push --force"]
+        let card = try #require(DockedPermission([pending]))
+        #expect(card.options == options)
+        #expect(card.command == #"{"args":"push --force","command":"git"}"#)
+        #expect(PermissionChoice.choices(for: pending) == [.open, .option(options[2])])
+
+        pending.toolCall.rawInput = ["command": ["git", "push"], "arguments": ["--force"]]
+        let updated = try #require(DockedPermission([pending]))
+        #expect(updated.identity != card.identity)
+        #expect(updated.command == #"{"arguments":["--force"],"command":["git","push"]}"#)
+        #expect(PermissionChoice.choices(for: pending) == [.open, .option(options[2])])
+    }
+
     /// A command that arrives or changes while the card is shown gives the card a new identity, which restarts arming.
     @Test func aChangedCommandRestartsArming() throws {
         var pending = request(.init(toolCallId: "run", title: "Bash", kind: .execute))

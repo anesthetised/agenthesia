@@ -398,6 +398,82 @@ import Testing
         await cancelling.remove()
     }
 
+    @Test func settlingChecksOnlyTheAffectedSessionFromBothTheRowAndTheToolbar() async throws {
+        let fixture = try Fixture()
+        let (first, second) = try await twoSessions(fixture)
+        let editor = fixture.model
+        let other = SessionWindowModel(sessions: fixture.sessions)
+        let controller = try #require(first.controller)
+        editor.show(first)
+        editor.composer.edit(try #require(try await queue(["first draft"], in: first).first))
+        editor.composer.message.text = "keep this edit"
+        try await controller.stop()
+        try await waitUntil { controller.status == .idle }
+        editor.showBoard()
+        other.show(second)
+        try #require(other.canSettle(first))
+        await other.settle(first)
+        #expect(other.alertTitle == "Unsaved Queue Edit" && first.isLive)
+        other.alertMessage = nil
+        await other.endSession()
+        #expect(!second.isLive && other.alertMessage == nil)
+        other.show(first)
+        await other.toggleSettled()
+        #expect(other.alertMessage != nil && first.isLive)
+        editor.show(first)
+        #expect(editor.composer.message.text == "keep this edit")
+        editor.composer.finishEditing()
+        await other.endSession()
+        #expect(!first.isLive)
+        other.close()
+        await fixture.remove()
+    }
+
+    @Test func anotherWindowCannotFinishASessionWithAnUnsavedQueueEdit() async throws {
+        let fixture = try await MergeWindowTests().fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let model = fixture.model
+        let editor = SessionWindowModel(sessions: model.sessions)
+        editor.show(fixture.owner)
+        let controller = try #require(fixture.owner.controller)
+        let entry = try #require(try await queue(["original"], in: fixture.owner).first)
+        try await controller.stop()
+        try await waitUntil { controller.status == .idle }
+        try #require(controller.queuePaused && controller.queuedPrompts.first?.id == entry.id)
+        let file = URL(filePath: fixture.record.workingDirectory).appending(path: "file")
+        try "edited".write(to: file, atomically: true, encoding: .utf8)
+
+        // Both confirmations were prepared before the edit.
+        await model.requestMerge()
+        let merge = try #require(model.merge)
+        merge.message = "Update file"
+        try #require(merge.canMerge)
+        model.merge = nil
+        await model.requestDiscard(fixture.record)
+        let discard = try #require(model.pendingDiscard)
+        editor.composer.edit(entry)
+        editor.composer.message.text = "corrected"
+        editor.showBoard()
+        await model.confirmMerge(merge)
+        #expect(merge.failure?.localizedDescription.contains("queued message edit") == true)
+        await model.confirmDiscard(discard)
+        #expect(model.alertMessage?.contains("queued message edit") == true)
+        #expect(fixture.owner.isLive && model.outcomes.isEmpty && FileManager.default.fileExists(atPath: file.path))
+        await model.requestMerge()
+        await model.requestDiscard(fixture.record)
+        #expect(model.merge == nil && model.pendingDiscard == nil)
+
+        editor.show(fixture.owner)
+        #expect(editor.composer.message.text == "corrected")
+        await editor.saveQueueEdit(editor.composer, in: controller)
+        #expect(controller.queuedPrompts.first?.text == "corrected")
+        await model.requestDiscard(fixture.record)
+        #expect(model.pendingDiscard != nil)
+        editor.close()
+        model.close()
+        await model.sessions.closeAll()
+    }
+
     @Test func changedEditsHoldTheirOwnQueuesOffscreenUntilSaveOrCancel() async throws {
         let fixture = try Fixture()
         let model = fixture.model
@@ -1047,6 +1123,16 @@ import Testing
         await fixture.remove()
     }
 
+    @MainActor private final class FailureSink: AttentionSink {
+        var notices: [String: AttentionNotice] = [:]
+        var badge = 0
+
+        func requestAuthorization() async {}
+        func post(_ notice: AttentionNotice) { notices[notice.id] = notice }
+        func remove(ids: [String]) { for id in ids { notices[id] = nil } }
+        func setDock(badge: Int, live: Int) { self.badge = badge }
+    }
+
     @Test func aFailedStartKeepsItsOwnEditableRowUntilDiscarded() async throws {
         let fixture = try Fixture()
         let model = fixture.model
@@ -1238,10 +1324,18 @@ import Testing
         #expect(model.displayed == nil && model.filesSession == nil && !model.canContinue)
 
         // The menu and notifications route through the window target even before history has a record.
+        let sink = FailureSink()
+        let attention = SessionAttention(sessions: fixture.sessions, sink: sink)
+        defer { withExtendedLifetime(attention) {} }
+        try await waitUntil { sink.notices.count == 1 }
         let target = WindowTarget.session(try #require(failed.sessionID))
         let other = SessionWindowModel(sessions: fixture.sessions)
         await other.activate(target, isBlank: true, windowCount: 1) { _ in Issue.record("Opened a second window") }
         #expect(other.history.isEmpty && other.abandonedStart === failed && other.draft == draft)
+        #expect(other.shownSessionID(appearsActive: false) == nil)
+        fixture.sessions.setShown(other.shownSessionID(appearsActive: true), in: other)
+        try await waitUntil { sink.notices.isEmpty }
+        #expect(sink.badge == 1)
         other.close()
 
         try FileManager.default.removeItem(at: scenario)

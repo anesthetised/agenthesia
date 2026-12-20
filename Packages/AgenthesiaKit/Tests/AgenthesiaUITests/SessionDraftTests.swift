@@ -1328,14 +1328,17 @@ import Testing
         let attention = SessionAttention(sessions: fixture.sessions, sink: sink)
         defer { withExtendedLifetime(attention) {} }
         try await waitUntil { sink.notices.count == 1 }
-        let target = WindowTarget.session(try #require(failed.sessionID))
+        let notice = try #require(sink.notices.values.first)
+        #expect(notice.kind == .failure && notice.sessionID == failed.sessionID)
+        let badgeBeforeOpening = sink.badge
+        let target = WindowTarget.session(notice.sessionID)
         let other = SessionWindowModel(sessions: fixture.sessions)
         await other.activate(target, isBlank: true, windowCount: 1) { _ in Issue.record("Opened a second window") }
         #expect(other.history.isEmpty && other.abandonedStart === failed && other.draft == draft)
         #expect(other.shownSessionID(appearsActive: false) == nil)
         fixture.sessions.setShown(other.shownSessionID(appearsActive: true), in: other)
         try await waitUntil { sink.notices.isEmpty }
-        #expect(sink.badge == 1)
+        #expect(sink.badge == badgeBeforeOpening)
         other.close()
 
         try FileManager.default.removeItem(at: scenario)

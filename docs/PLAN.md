@@ -64,8 +64,9 @@ CI builds with Xcode 27.2 on the `xcode-27` image only, and the app requires mac
 
 **#445 (queue edits and launch recovery).** MockAgent and window model tests cover navigation, held
 messages, concurrent saves, cancellation in two windows and a second draft with implicit defaults.
-Two-window tests cover both ways to settle and a dirty edit after Merge or Discard opens. A recording sink checks Retry
-notification removal and the badge. Hosted tests cover the launch form. Native close and quit dialogs still need a live check.
+Two-window tests cover both ways to settle and a dirty edit after Merge or Discard opens. A recording sink checks
+that opening Retry clears the failed session's notification and leaves the Dock count unchanged. Hosted tests cover
+the launch form. Native close and quit dialogs still need a live check.
 
 **#446 (review and merge).** A temporary nested Git fixture with MockAgent covers outside-only changes,
 mixed paths, refusal after a same-count replacement and the final squash. Selected-text tests cover a held

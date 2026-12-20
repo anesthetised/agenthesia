@@ -129,7 +129,9 @@ public struct RootView: View {
         .onOpenURL { open($0) }
         .handlesExternalEvents(preferring: [], allowing: ["*"])
         // A session in front of the user needs no notification (ADR-0026).
-        .onChange(of: shownSessionID, initial: true) { model.sessions.setShown(shownSessionID, in: model) }
+        .onChange(of: model.shownSessionID(appearsActive: appearsActive), initial: true) { _, id in
+            model.sessions.setShown(id, in: model)
+        }
         // Nor does it pass through done when its turn ends.
         .onChange(of: watchedOwner.map(ObjectIdentifier.init), initial: true) { model.watch(watchedOwner) }
         .onAppear {
@@ -212,10 +214,6 @@ public struct RootView: View {
     }
 
     private var watchedOwner: LiveSession? { model.watchedOwner(appearsActive: appearsActive) }
-
-    private var shownSessionID: UUID? {
-        appearsActive && !model.showingSetup ? model.displayed?.session.id : nil
-    }
 
     private var filesMatchSession: Bool {
         model.files.root != nil && model.files.sessionID == model.displayed?.session.id
@@ -414,6 +412,7 @@ public struct RootView: View {
                 )
             } else {
                 editorCard(session)
+                    .disabled(model.sessions.isDiscarding(session.session.id))
             }
         }
         .frame(maxWidth: TranscriptColumn.maxWidth)

@@ -166,7 +166,9 @@ instead. The draft before a session exists is described in [session-start.md](se
   scrolls inside the card beyond about six lines, as the diff does. The command is `rawInput.command` when that is a
   string. An argument array uses shell quoting and must name a nonblank executable. For `bash`, `sh` or `zsh`
   (bare or in `/bin`) with `-c` or `-lc` and a single script argument, only that script appears. Other executable
-  paths and additional positional arguments keep the whole invocation visible. Without a command the card uses
+  paths and additional positional arguments keep the whole invocation visible. With separate arguments, the
+  card quotes a single string list after a string executable. Ambiguous inputs show the original command and
+  argument fields together as JSON. Without these fields the card uses
   the first text content, then the title. A title matching the command appears once.
   The card follows the tool call. A `rawInput` or content update that arrives after the request replaces
   what the card shows (#375).
@@ -249,6 +251,8 @@ such as Claude's AskUserQuestion, is answered from the composer, as in T3 Code (
   [queue.md](queue.md#recovery).
 
 ## Changes
+
+- 2026-12-21, #444. Keep separate command arguments visible in the session.
 
 - 2026-12-19, #444. Ignore answers during operation updates, rearm and announce changes to the target or kind,
   and preserve custom executable paths and extra shell arguments.

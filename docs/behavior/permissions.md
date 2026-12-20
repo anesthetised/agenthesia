@@ -16,6 +16,11 @@ requires opening the session even when the preview can display all the arguments
 can help identify the operation but cannot enable approval. A custom shell's path and any extra
 arguments remain visible. If the card cannot show the whole command, open the session.
 
+The session shows a string executable and a single list of string arguments with shell quoting.
+When the input is ambiguous or malformed, the card shows the supplied `command`, `args`,
+`arguments` and `argv` fields as JSON. This keeps argument strings intact and shows competing
+lists together, including when the agent offers persistent approval.
+
 Late operation details update the pending request and its history. Answers wait while that update
 is being saved. A changed kind, target, command or diff restarts the 400 ms delay before a button
 can act. Answering a request in one window makes the other windows' old buttons ineffective.
@@ -24,4 +29,5 @@ can act. Answering a request in one window makes the other windows' old buttons 
 
 ## Changes
 
+- 2026-12-21, #444. Show ambiguous command fields together and keep approval in the session.
 - 2026-12-19, #376 and #444. Document one-time decisions, updated operations and background actions.

@@ -34,7 +34,8 @@ ongoing work and results, with one-time answers for complete commands
   The summary uses the running turn even when no transcript is open. Until its first update the row
   leaves the summary empty instead of carrying over the previous answer.
 - **Finished** lists live sessions off the shelf that need no decision. Unread results with a blue dot
-  come first, then idle sessions, each group in start order. These compact rows show the last line or reason.
+  come first, then idle sessions, each group in start order. The last line comes only from the latest turn.
+  An unread refusal or limit shows `Refused` or `Hit a limit` even after a partial answer.
   Their activity time and that of a waiting card follow the sidebar and update every minute.
 - Click a card or row to open it. Its context menu offers the [sidebar actions](sidebar.md#row-actions).
   Its summary is one accessible button with the row label and last line. Tab reaches each summary even with
@@ -56,6 +57,8 @@ ongoing work and results, with one-time answers for complete commands
 - An input form is not answered on the board: its card reads `Question` and opens the session.
 
 ## Changes
+
+- 2026-12-21, #376. Keep prior replies out of Finished and show refusals and limits before partial answers.
 
 - 2026-12-19, #376. Separate decisions, work and results, and follow the board order with the keyboard.
 - 2026-12-19, #444. Reserve one-time approval for complete commands without diffs.

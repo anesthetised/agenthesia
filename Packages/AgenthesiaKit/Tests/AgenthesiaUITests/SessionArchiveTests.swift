@@ -238,9 +238,9 @@ import Testing
                 == "This session still has a worktree with 1 uncommitted file and 3 commits on agenthesia/fix; they "
                 + "will be deleted. \(end)"
         )
-        #expect(
-            message(.worktree(nil)) == "This session still has a worktree; it and its branch will be deleted. \(end)"
-        )
+        let warning = "You may lose uncommitted files and unmerged commits."
+        #expect(message(.worktree(nil)).hasSuffix("\(warning) \(end)"))
+        #expect(SessionWindowModel.PendingDiscard(session: record, summary: nil).message.contains(warning))
         #expect(
             message(.folder(name: "plan-a-trip-1a2b3c4d", files: 2))
                 == "Its folder “plan-a-trip-1a2b3c4d” with 2 files will be moved to the Trash. \(end)"

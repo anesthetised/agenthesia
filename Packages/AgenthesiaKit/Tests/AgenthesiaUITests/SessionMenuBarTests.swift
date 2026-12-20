@@ -69,9 +69,9 @@ import Testing
         await eventually { controller.status == .running }
         let call = ACP.ToolCallUpdate(
             toolCallId: "run",
-            title: "Bash",
+            title: "git status",
             kind: .execute,
-            rawInput: ["command": "swift test"]
+            rawInput: ["command": "git status"]
         )
         let agentID = try #require(controller.session.agentSessionID)
         let options: [ACP.PermissionOption] = [
@@ -85,16 +85,35 @@ import Testing
         #expect(menu.working.isEmpty)
         let entry = try #require(menu.needsYou.first)
         #expect(menu.needsYou.count == 1)
-        #expect(entry.text == "\(controller.session.title ?? "New Session") · Allow? swift test")
+        #expect(entry.text == "\(controller.session.title ?? "New Session") · Allow? git status")
         #expect(entry.request?.id == controller.pendingPermissions.first?.id)
         #expect(entry.sessionID == controller.session.id)
         #expect(entry.url == WindowTarget.session(controller.session.id).url)
         #expect(entry.request?.rejectOnce == options[1])
 
+        // The title stays the same while the pending operation changes without a transcript window.
+        func updateCommand(_ input: JSONValue) async throws -> SessionMenu.Entry {
+            let update = ACP.SessionUpdate.toolCallUpdate(.init(toolCallId: "run", rawInput: input))
+            let notification = try JSONValue(encoding: ACP.V1.SessionNotification(sessionId: agentID, update: update))
+            let raw = try JSONEncoder().encode(Message.notification(method: "session/update", params: notification))
+            await controller.sessionUpdate(update, in: agentID, rawNotification: raw)
+            return try #require(SessionMenu(owners: manager.owners).needsYou.first)
+        }
+
+        let changed = try await updateCommand(["command": "git", "args": ["push", "--force"]])
+        #expect(changed.text.hasSuffix(" · Allow? git push --force"))
+        let pending = try #require(changed.request)
+        #expect(pending.id == entry.request?.id)
+        #expect(PermissionChoice.choices(for: pending) == [.open, .option(options[1])])
         entry.reject()
+        #expect(controller.pendingPermissions.first == pending)
+
+        let malformed = try await updateCommand(["command": "git", "args": ["push", 1, "--force"]])
+        #expect(malformed.text.hasSuffix(#" · Allow? {"args":["push",1,"--force"],"command":"git"}"#))
+        malformed.reject()
         #expect(await answer.value == .selected("no"))
         // Answered, the request is gone and a second answer from a stale menu does nothing.
-        entry.reject()
+        malformed.reject()
         await owner.stop()
         await turn.value
         await manager.closeAll()

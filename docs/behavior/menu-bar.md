@@ -14,7 +14,8 @@ system; the app has no setting for it.
 
 ## The menu
 
-- **Needs You** shows the title and reason. A permission request names the command when available.
+- **Needs You** shows the title and reason. A permission request previews the current command,
+  including separate arguments, and follows updates even when the agent leaves the title unchanged.
   If the oldest request offers one-time rejection, its submenu has **Open** and **Reject once**.
   Other entries open the session.
 - **Working** — one item per session on the sidebar's Working shelf (in a turn), `title · step`, where the step is
@@ -39,6 +40,7 @@ system; the app has no setting for it.
 
 ## Changes
 
+- 2026-12-21, #444. Follow updates to the pending command and its arguments in Needs You.
 - 2026-12-19, #376. Move unseen results out of Needs You and count only blocking and failed sessions.
 - 2026-12-19, #444. Show the pending command and offer only Open or one-time rejection.
 - 2026-12-12, #358. Stop All Agents is available from the menu bar even with no window open.

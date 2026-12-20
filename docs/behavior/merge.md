@@ -11,7 +11,9 @@ in the project folder`, and the review's header reads `Changes since the session
 Merge is disabled with the help text `No changes to merge` when the session's changed-file list is current, loaded
 without an error and empty, in the inspector, the review pane and the Session menu. While the list loads or failed, the
 sheet itself decides. A nested worktree always uses the sheet check because the inspector covers only
-the selected folder.
+the selected folder. If that folder is renamed or deleted, Review still shows the whole worktree when
+you return to the session. If a symbolic link replaces the folder, Review stays available and the file
+browser refuses to follow the link. If cleanup leaves the worktree behind, Discard Worktree… remains available.
 
 ## The sheet
 
@@ -27,6 +29,11 @@ the selected folder.
 - If the base branch renamed a file and Git would apply the change at another path, Merge restores the
   checkout and asks the user to resolve the rename. If the worktree has new files, edits or commits after
   the squash, cleanup leaves it in place. The merged commit stays recorded.
+- If the worktree remains, both Discard Worktree… and Delete Session… check it again before asking for
+  confirmation. They count uncommitted files, including untracked files, and warn that removing the worktree
+  and session branch loses any work outside the merge. The squash commit alone cannot identify later
+  session commits, so neither confirmation gives a commit count. If Git cannot check the worktree, both
+  warn that uncommitted files and unmerged commits may be lost.
 - A conflict or a refused commit keeps the sheet open with the failure; the checkout is restored.
 
 ## Push after merge
@@ -76,6 +83,8 @@ pane's footer and in the Session menu.
 
 ## Changes
 
+- 2026-12-21, #446. Keep Review and Discard available after a session folder moves. Warn about work left
+  after a merge in both Discard Worktree… and Delete Session….
 - 2026-12-19, #446: list outside paths and check the confirmed set against the commit being squashed.
 
 - 2026-11-19, #388: Merge disabled with `No changes to merge` moved here from ARCHITECTURE.md.

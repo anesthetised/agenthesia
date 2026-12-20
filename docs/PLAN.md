@@ -62,27 +62,34 @@ CI builds with Xcode 27.2 on the `xcode-27` image only, and the app requires mac
 
 ## Next steps
 
-**#376 (attention and Overview).** Hosted tests cover grouping, shared counts, keyboard navigation through
+**#376 (attention and Overview).** Replay tests cover silent turns. MockAgent scripts cover partial
+answers at refusal and both limits. Hosted tests cover grouping, shared counts, keyboard navigation through
 a filtered sidebar, elapsed time and a current-turn summary without an open transcript. In a separate app build
 with MockAgent and a temporary home, light mode showed the full command and one-time actions in Needs You.
-The live dark-mode check reached an empty Overview only. Separate offscreen captures in both appearances
+On December 21 a separate launch in each appearance showed Open and Reject Once for ambiguous arguments
+and moved the card to Finished with Refused after rejection. Separate offscreen captures in both appearances
 showed eight MockAgent sessions, including two identically titled cards with distinct commands, a question,
-one working session and four unread results. Native banners, Dock and menu interaction, a populated dark app
-window, VoiceOver and a live relaunch still need verification. Keep #368 open for the broader summary work.
+one working session and four unread results. Native banners, Dock and menu interaction, VoiceOver and
+restoring the same history still need verification. Keep #368 open for the broader summary work.
 
 **#445 (queue edits and launch recovery).** MockAgent and window model tests cover navigation, held
 messages, concurrent saves, cancellation in two windows and a second draft with implicit defaults.
-Hosted tests cover the launch form. Native close and quit dialogs still need a live check.
+Two-window tests cover both ways to settle and a dirty edit after Merge or Discard opens. A recording sink checks Retry
+notification removal and the badge. Hosted tests cover the launch form. Native close and quit dialogs still need a live check.
 
 **#446 (review and merge).** A temporary nested Git fixture with MockAgent covers outside-only changes,
 mixed paths, refusal after a same-count replacement and the final squash. Selected-text tests cover a held
-diff, the render interval and a file removed from the index. The live nested sheet and VoiceOver still need
+diff, the render interval and a file removed from the index. Tests cover binary replacements, marks made
+during refresh, moving the session folder, symlink substitution and both deletion warnings after a
+commit hook leaves new work. The live nested sheet and VoiceOver still need
 verification.
 
 **#444 (permission context).** Offscreen requests and replay now follow late operation details until resolution.
 Only complete explicit commands without a diff offer one-time approval on Overview. The session keeps all choices.
-Swift Testing covers pending updates, replay, Copy, options and arming. System notification delivery and VoiceOver
-remain manual checks.
+Swift Testing covers pending updates, replay, Copy, options, arming, ambiguous arguments and a changed
+command in the menu model. A separate MockAgent build in both appearances showed the original command and
+string arguments in the session. Overview offered only Open and Reject Once. The native menu, system
+notification delivery and VoiceOver remain manual checks.
 
 Decided by the owner on 2026-11-10: fixes and measurement first; three lanes in parallel, one agent each in its own
 worktree; M16's verification after M20; M10 after M13.

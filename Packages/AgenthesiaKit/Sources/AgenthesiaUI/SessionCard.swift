@@ -27,10 +27,13 @@ struct SessionCard: View {
 
         var id: AnyHashable { row.id }
 
-        /// A held edit still needs explaining after the turn ends.
+        /// Explain held edits and abnormal stops even if the agent wrote a partial reply.
         var compactDetail: String? {
-            if activity == .done, session?.queueEdits == 0 { return lastLine ?? reason }
-            return reason ?? lastLine
+            guard activity == .done, let session, session.queueEdits == 0 else { return reason ?? lastLine }
+            switch session.transcript.lastStopReason {
+            case .refusal, .maxTokens, .maxTurnRequests: return reason
+            default: return lastLine ?? reason
+            }
         }
 
         init(owner: LiveSession, row: SessionSidebar.Row, model: SessionWindowModel) {

@@ -77,6 +77,19 @@ import Testing
         #expect(transcript.state.agentLastLine == nil)
     }
 
+    @Test func aSilentTurnDoesNotInheritThePreviousAnswer() throws {
+        var transcript = Transcript()
+        let first = UUID()
+        try transcript.record(.prompt(id: first, content: [.init(text: "first")]))
+        try transcript.say("Earlier answer", id: "reply")
+        try transcript.record(.finished(id: first, reason: .endTurn))
+        #expect(transcript.state.agentLastLine == "Earlier answer")
+        let next = UUID()
+        try transcript.record(.prompt(id: next, content: [.init(text: "next")]))
+        try transcript.record(.finished(id: next, reason: .refusal))
+        #expect(transcript.state.agentLastLine == nil)
+    }
+
     @Test func aRunningToolCallAfterTheMessageNamesItsTitle() throws {
         var transcript = Transcript()
         try transcript.say("Running the tests", id: "a")

@@ -39,16 +39,19 @@ a request or ask the agent about selected lines ([ADR-0041](../adr/0041-review-p
 
 ## Viewed marks
 
-- The circle in a row marks or unmarks that file. Session → `Mark Viewed and Go to Next` (⌥⌘V) needs a selected
-  file in review. It marks that file and moves to the next unviewed file, wrapping around. With none left it
-  stays put. The footer counts marks, for example `2 of 5 viewed`.
+- The circle in a row marks or unmarks that file. Session → `Mark Viewed and Go to Next` (⌥⌘V) waits until
+  the pane shows the selected file's diff, `No text changes` or `Cannot Preview Changes`. It marks that file
+  and moves to the next unviewed file, wrapping around. With none left it stays put. The footer counts marks,
+  for example `2 of 5 viewed`.
 - While an earlier diff is held, that file cannot be marked viewed. ⌥⌘V stays on the file. `Show latest`
   reveals the replacement without marking it. The mark becomes available once the new diff is rendered.
-  Advancing again while the old file is still visible cannot mark the next file.
   Quoting the earlier selection remains available.
+- If the file changes before refresh, neither the circle nor ⌥⌘V marks the replacement from the old preview.
+  This also applies to `Cannot Preview Changes`, even when the error comes from the base revision.
 - A file loses its mark when it leaves the list or its status, size or modification time changes, even on a
-  `touch`. Marks belong to this window and session. They survive hiding review and switching sessions, and clear
-  on merge, window close or relaunch. They never block Merge.
+  `touch`. A refresh keeps marks added or updated while it checks the files. Marks belong to this window and
+  session. They survive hiding review and switching sessions, and clear on merge, window close or relaunch.
+  They never block Merge.
 
 ## Ask Agent
 
@@ -63,6 +66,9 @@ a request or ask the agent about selected lines ([ADR-0041](../adr/0041-review-p
   a queued message the quote goes into that message. Nothing is sent automatically.
 
 ## Changes
+
+- 2026-12-21, #446: after a preview error, ⌥⌘V waits for the next preview. An error cannot mark a replacement
+  file, and refresh preserves marks made while checking files.
 
 - 2026-12-19, #446: review the full managed worktree and keep Viewed on the rendered revision.
 

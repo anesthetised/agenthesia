@@ -91,6 +91,8 @@ sends the queue ([ADR-0028](../adr/0028-empty-draft-sends-queue.md)):
   even if both windows saved at once. `Keep as Draft` keeps the local text ahead of the previous
   draft and its attachments. `Cancel Edit` restores the previous draft alone. Both actions release this
   window's hold, so the version saved in the queue can be sent when ready.
+- Settle, Merge, Discard Worktree and Delete Session check all windows for unsaved edits to that session, including
+  when confirming an action started earlier. Save or cancel the edit in its window before trying again.
 - Closing a window with unsaved edits asks whether to discard them. `Keep Editing` is the default.
   `Discard Edits and Close` releases that window's holds, so the original messages may be sent.
   A second window's edits keep their own holds. [Quit](notifications.md#quitting) asks once for all windows.
@@ -161,6 +163,8 @@ captioned `not sent`.
   `Prompt failed` instead. Neither moves the row ([sidebar.md](sidebar.md)).
 
 ## Changes
+
+- 2026-12-21, #445. Protect edits across windows before a session becomes read-only or is deleted.
 
 - 2026-12-19, #445. Modified queue edits survive navigation and conflicting saves in another window.
   Closing a window or quitting asks before discarding them.

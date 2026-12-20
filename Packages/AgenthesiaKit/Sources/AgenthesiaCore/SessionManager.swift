@@ -183,7 +183,8 @@ public final class SessionManager {
     /// What discarding would lose, for the confirmation.
     public struct DiscardSummary: Equatable, Sendable {
         public let uncommittedFiles: Int
-        public let commits: Int
+        /// After a squash we only saved the destination commit, so we cannot count later session commits.
+        public let commits: Int?
         public let branch: String
         /// The branch's upstream on a remote, e.g. `origin/fix-login`, which discarding leaves alone (ADR-0045).
         public var remoteBranch: String? = nil
@@ -204,11 +205,14 @@ public final class SessionManager {
     }
 
     public func discardSummary(_ session: SessionRecord) async throws -> DiscardSummary {
-        let (worktree, _) = try await removableWorktree(session)
-        let counts = try await SessionWorkspace.discardSummary(of: worktree, baseRevision: session.baseRevision)
+        let (worktree, outcome) = try await removableWorktree(session)
+        let counts = try await SessionWorkspace.discardSummary(
+            of: worktree,
+            baseRevision: outcome == nil ? session.baseRevision : nil
+        )
         return DiscardSummary(
             uncommittedFiles: counts.uncommittedFiles,
-            commits: counts.commits,
+            commits: outcome == nil ? counts.commits : nil,
             branch: worktree.branch,
             remoteBranch: await SessionWorkspace.remoteUpstream(of: worktree.branch, in: worktree.directory)?.name
         )

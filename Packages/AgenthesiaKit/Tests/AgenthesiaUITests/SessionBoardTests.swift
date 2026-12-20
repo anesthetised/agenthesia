@@ -284,6 +284,36 @@ private extension SessionBoard {
         return host
     }
 
+    @Test(arguments: ["refusal", "max_tokens", "max_turn_requests"])
+    func aPartialAnswerDoesNotHideTheStopReason(_ reason: String) async throws {
+        let fixture = try Fixture()
+        let script = fixture.directory.appending(path: "stop.json")
+        try """
+        {"steps":[
+          {"step":"expectRequest","method":"initialize","result":{"protocolVersion":1}},
+          {"step":"expectRequest","method":"session/new","result":{"sessionId":"s"}},
+          {"step":"expectRequest","method":"session/prompt","deferAs":"turn"},
+          {"step":"sendNotification","method":"session/update","params":{"sessionId":"s",
+           "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Partial reply"}}}},
+          {"step":"respond","to":"turn","result":{"stopReason":"\(reason)"}},
+          {"step":"delay","milliseconds":30000}
+        ]}
+        """.write(to: script, atomically: true, encoding: .utf8)
+        let agent = AgentInstallRecord(
+            name: "Mock",
+            executable: fixture.agent.executable,
+            arguments: ["--scenario", script.path]
+        )
+        let owner = fixture.sessions.start(directory: fixture.directory, agent: agent)
+        await owner.startup?.value
+        await owner.send("hello")
+        let card = try #require(SessionBoard.cards(fixture.model).first)
+        #expect(card.activity == .done)
+        #expect(card.lastLine == "Partial reply")
+        #expect(card.compactDetail == (reason == "refusal" ? "Refused" : "Hit a limit"))
+        await fixture.close()
+    }
+
     @Test func onlyThePendingRequestGrowsFromACompactRowToACard() async throws {
         _ = NSApplication.shared
         let fixture = try Fixture()

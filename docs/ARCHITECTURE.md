@@ -276,7 +276,9 @@ conflict. Then the owners end first, because closing may still record events and
 the last one, `worktreeRemoved(.merged(commit:into:))` is appended, and the worktree and branch are
 removed. A failed history write after the commit is reported with the commit and keeps the worktree. A
 failed removal is reported after the sheets close, the merge stays recorded, and *Discard Worktree…*
-finishes the removal without replacing the outcome; its confirmation says that nothing of it is lost. Quit waits for a running merge. The sheet's default message is the
+finishes the removal without replacing the outcome. Both Discard and Delete check for a remaining
+worktree and warn about unmerged changes. The squash records no source tip for a later commit count.
+Quit waits for a running merge. The sheet's default message is the
 agent's session title, or the first line of the first prompt.
 
 `AgenthesiaUI` owns presentation and window integration. Its shared `TranscriptTableController` uses
@@ -366,7 +368,9 @@ The oldest pending permission request is docked above the composer card (`Permis
 [ADR-0039's amendment](adr/0039-t3-style-window-layout.md), [behavior](behavior/composer.md#docked-permission-request)).
 `DockedPermission` builds it from `SessionController.pendingPermissions`, which follow the operation until resolution.
 `TranscriptState` applies tool updates to matching pending rows in log order, including during replay. The controller
-refreshes these requests without waiting for a transcript frame. Later tool updates leave the decision row alone. `PermissionCommand` (Core, pure) derives a shell call's command. The buttons wrap
+refreshes these requests without waiting for a transcript frame. Later tool updates leave the decision row alone.
+`PermissionCommand` derives the preview for the session and menu from the current call, preserving ambiguous
+argument fields as JSON. Only `explicitCommand` can qualify for quick approval. The buttons wrap
 (`WrappingLayout`). Each request, updated command or changed diff gets a new card identity, so `PermissionArming` ignores clicks and shortcuts for 400 ms
 after a request appears, including the next one after an answer, and the buttons look disabled meanwhile. The card
 shrinks the table's clip view; the table relayouts and follows the end, which a hosted test covers.
@@ -594,6 +598,7 @@ a session; any assignment to `showingSetup` leaves the board), `showBoard()` (th
 Needs You precedes Working, then Finished. A selection reveals the row and clears a search that hides it.
 Each Working row samples the committed step and current turn's last line on its one-second clock.
 This also works with no transcript display link. It does not publish the full transcript on a timer.
+Finished summaries stop at the most recent local prompt. Refusals and limits take precedence over a partial reply.
 `SessionCard.Content` combines the row's title,
 project and reason (`SessionWindowModel.reason(of:)`, shared with the row), `SessionSidebar.shelfTime`, the agent's last
 line (`TranscriptState.agentLastLine`, Core, pure) and the oldest pending permission with `PermissionChoice.choices`
@@ -648,7 +653,8 @@ alone must not leave Continue disabled after a later process exit.
 [ADR-0031](adr/0031-app-icon-and-dock-tile.md), [behavior](behavior/notifications.md)). Inside the app bundle
 `SessionApplicationDelegate` connects Core's `SessionAttention` to `SystemAttention`, the UI implementation of
 `AttentionSink` backed by `UserNotifications` and the Dock. `RootView` reports the session in each active window
-(`SessionManager.setShown`), independently of whether the transcript follows the end.
+(`SessionManager.setShown`), independently of whether the transcript follows the end. A failed launch
+uses the retained attempt's session ID while its Retry form is active.
 `SessionAttention` observes the owners and `shownSessionIDs`, then diffs derived `AttentionNotice` IDs against
 those posted. Requests are keyed by request ID, sign-in and failure by session, completion by session and turn
 count. Acknowledged failures stay suppressed until recovery. Posting waits for the authorization request to
@@ -681,7 +687,8 @@ for input. Starting, stopping and idle sessions do not enable the command ([ADR-
 **Window close and quit** ([ADR-0026](adr/0026-app-wide-session-manager.md),
 [behavior](behavior/notifications.md#quitting)). Closing a window detaches it, clears its shown session and stops
 file observation. A SwiftUI dismissal dialog protects dirty queue edits. A weak registry of window models
-lets Quit check the same edits, even in a hidden session. Closing a transcript view detaches its display driver.
+lets Quit check the same edits, even in a hidden session. Settle, Merge, Discard and Delete consult those
+windows by session ID and recheck when confirming an action. Closing a transcript view detaches its display driver.
 `SessionApplicationDelegate` can terminate immediately only with no owners, merges, edits or Settings sign-in. Its `confirmQuit` seam can veto termination before
 cleanup begins. Otherwise it returns `terminateLater` and replies once, after `AgentCatalog.closeSignInForQuit`
 and `SessionManager.closeAll`. The manager awaits merges even in saved history, then closes owners concurrently.
@@ -815,8 +822,9 @@ ends the review. `RootView` owns the shared merge sheet.
 `SessionWorkspace.review` compares the working tree with `merge-base refs/heads/<baseBranch> HEAD`
 ([ADR-0032](adr/0032-worktree-merge-and-discard.md)), including staged, unstaged and nonignored untracked files.
 It retains rename sources and fails explicitly for a missing named branch. For a managed nested worktree,
-`SessionWindowModel.attachSessionFiles` resolves the project independently of sidebar refresh. The watcher and
-read-only comparison cover the validated worktree, grouping outside paths separately. Browsing, Changed and agent
+`SessionWindowModel.attachSessionFiles` resolves the project independently of sidebar refresh. Git detection,
+the watcher, review and leftover cleanup use the managed worktree root even when the session folder moves.
+Review groups outside paths separately. Browsing, Changed and agent
 access keep their own roots. Ask Agent translates paths back to the working folder. The merge sheet uses the same
 Git path comparison, including both endpoints of renames. Merge checks the accepted path set before staging and
 against the resulting immutable commit, then squashes that commit by SHA.
@@ -843,8 +851,10 @@ rendered off the main actor in 0.16–0.4 s, displayed in 30–50 ms and laid ou
 `SessionWindowModel` keeps `ViewedMarks` per session in memory, outside the event log and merge eligibility.
 `toggleViewed` records status, size and modification time. A held selection, a pending replacement render or a
 different fingerprint at mark time prevents marking the unseen revision and advancing.
-`markSelectedViewedAndAdvance` uses `nextUnviewed`. Refresh reads marked paths' fingerprints off the main actor
-and `keep(matching:)` drops missing or changed entries.
+`markSelectedViewedAndAdvance` requires the rendered diff or displayed preview error for the selected path
+before using `nextUnviewed`. A failed preview retains its file fingerprint for the same check as a diff.
+Refresh reads marked paths' fingerprints off the main actor. `keep(matching:from:)` drops missing or
+changed entries only for the marks that were checked.
 
 `SessionWindowModel.askAgent()` reads the selection through its weak `reviewDiff` reference.
 `DiffTextView.lines(in:lineStarts:)` maps the UTF-16 range to whole lines. `DiffQuote.make` uses parsed line

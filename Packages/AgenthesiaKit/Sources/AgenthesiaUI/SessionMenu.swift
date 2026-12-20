@@ -36,7 +36,7 @@ struct SessionMenu {
                     detail = SidebarReason.text(
                         activity: .needsInput,
                         permissionTitles: requests.map {
-                            PermissionCommand.explicitCommand(of: $0.toolCall) ?? $0.callTitle
+                            PermissionCommand.of($0.toolCall) ?? $0.toolCall.title
                         }
                     )
                 } else if !onShelf {

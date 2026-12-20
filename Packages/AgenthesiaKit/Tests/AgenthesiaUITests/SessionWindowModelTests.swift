@@ -2,6 +2,7 @@ import Foundation
 import Persistence
 import TestSupport
 import Testing
+import Workspace
 
 @testable import AgenthesiaCore
 @testable import AgenthesiaUI
@@ -762,6 +763,69 @@ import Testing
 }
 
 @MainActor @Suite(.timeLimit(.minutes(1))) struct DiscardWorktreeWindowTests {
+    @Test func renamedSessionFolderKeepsReviewAndDiscardAvailable() async throws {
+        let merge = MergeWindowTests()
+        let fixture = try await merge.fixture(nested: true)
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let model = fixture.model
+        defer { model.close() }
+        let root = try #require(model.displayedWorktree).directory
+        await model.attachSessionFiles()
+        try await merge.shell("git mv Packages/A Packages/B", in: root)
+        model.showBoard()
+        await model.attachSessionFiles()
+        model.show(fixture.owner)
+        await model.attachSessionFiles()
+
+        #expect(model.canMerge && model.canReview)
+        #expect(model.files.root?.path == ScopedFileAccess(roots: [root]).roots[0].appending(path: "Packages/A").path)
+        #expect(model.files.indexedPaths.isEmpty && model.files.changedPaths.isEmpty)
+        model.toggleReview()
+        let review = try #require(model.review)
+        await review.refresh()
+        #expect(review.changes.map(\.path) == ["Packages/B/file.swift"])
+        #expect(review.changes.first?.previousPath == "Packages/A/file.swift")
+        let revision = model.files.indexRevision
+        await model.files.refresh()
+        #expect(model.files.indexRevision > revision)
+
+        // A locked worktree survives the squash even though its original session folder is gone.
+        try await merge.shell("git worktree lock '\(root.path)'", in: fixture.repo)
+        await model.requestMerge()
+        let request = try #require(model.merge)
+        request.message = "Rename package"
+        await model.confirmMerge(request)
+        #expect(model.leftoverWorktrees == [fixture.record.id] && model.canDiscard)
+        try await merge.shell("git worktree unlock '\(root.path)'", in: fixture.repo)
+        model.alertMessage = nil
+        await model.requestDiscard(fixture.record)
+        let pending = try #require(model.pendingDiscard)
+        await model.confirmDiscard(pending)
+        #expect(model.leftoverWorktrees.isEmpty && !model.canDiscard)
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @Test func reattachingDoesNotBrowseAReplacementSymlink() async throws {
+        let fixture = try await MergeWindowTests().fixture(nested: true)
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let model = fixture.model
+        defer { model.close() }
+        let folder = URL(filePath: fixture.record.workingDirectory)
+        try FileManager.default.moveItem(at: folder, to: folder.deletingLastPathComponent().appending(path: "B"))
+        try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: fixture.repo)
+        await model.attachSessionFiles()
+        #expect(model.canReview && model.canMerge)
+        model.toggleReview()
+        let review = try #require(model.review)
+        await review.refresh()
+        #expect(review.changes.contains { $0.path == "Packages/B/file.swift" })
+        #expect(model.files.indexError == SessionFileDocument.Failure.outsideScope.localizedDescription)
+        #expect(model.files.indexedPaths.isEmpty && model.files.changedPaths.isEmpty)
+        await model.files.open(path: "file", in: fixture.record.id)
+        #expect(model.files.document == nil && model.files.documentError != nil)
+        await model.sessions.closeAll()
+    }
+
     @Test(arguments: [false, true])
     func discardShowsTheSessionReadOnlyInEveryWindow(dismissedBeforeAction: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "window-discard-\(UUID())")

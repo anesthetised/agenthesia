@@ -219,11 +219,8 @@ import Workspace
         }
         await model.requestDiscard(fixture.record)
         let pending = try #require(model.pendingDiscard)
-        #expect(pending.mergedInto == "main")
-        #expect(
-            pending.message
-                == "Its changes are already merged into main. The leftover worktree and its branch will be removed."
-        )
+        #expect(pending.message.contains("0 uncommitted files"))
+        #expect(!pending.message.contains("1 commit"))
 
         try await shell("git worktree unlock '\(path)'", in: fixture.repo)
         model.alertMessage = nil
@@ -234,6 +231,47 @@ import Workspace
             Issue.record("Discard replaced the merge.")
             return
         }
+        #expect(try await model.sessions.deleteSummary(fixture.record) == .merged)
+    }
+
+    @Test func bothConfirmationsWarnAboutWorkCreatedDuringTheFinalCommit() async throws {
+        let fixture = try await fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let model = fixture.model
+        let record = fixture.record
+        let root = URL(filePath: record.workingDirectory)
+        try await shell("echo updated > file", in: root)
+        let hook = fixture.repo.appending(path: ".git/hooks/pre-commit")
+        try "#!/bin/sh\necho late > '\(root.path)/late'\n".write(to: hook, atomically: true, encoding: .utf8)
+        try await shell("chmod +x .git/hooks/pre-commit && git config core.hooksPath .git/hooks", in: fixture.repo)
+        await model.requestMerge()
+        let request = try #require(model.merge)
+        request.message = "Update"
+        await model.confirmMerge(request)
+        #expect(model.leftoverWorktrees == [record.id])
+        model.alertMessage = nil
+
+        func checkWarnings(_ expected: String) async throws {
+            await model.requestDiscard(record)
+            let discard = try #require(model.pendingDiscard)
+            model.pendingDiscard = nil
+            await model.requestDelete(record)
+            let delete = try #require(model.pendingDelete)
+            model.pendingDelete = nil
+            #expect(delete.summary == .worktree(discard.summary))
+            #expect(discard.summary?.commits == nil)
+            for message in [discard.message, delete.message] {
+                #expect(message.contains(expected))
+                #expect(message.contains("will be deleted"))
+                #expect(message.contains("commits outside the merge will be lost"))
+                #expect(!message.contains("already merged"))
+                #expect(!message.contains("1 commit") && !message.contains("2 commits"))
+            }
+        }
+        try await checkWarnings("1 uncommitted file")
+        try await shell("git add late && git -c core.hooksPath=/dev/null commit -qm Late", in: root)
+        try await checkWarnings("0 uncommitted files")
+        #expect(try String(contentsOf: root.appending(path: "late"), encoding: .utf8) == "late\n")
     }
 
     @Test func theSummaryCountsFilesAndCommits() {

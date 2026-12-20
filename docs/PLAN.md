@@ -127,6 +127,12 @@ observers rather than test code; in the core group alone it was 17% busy. The ho
 views, "sleep then reset a counter" FSEvents fixtures, "sleep, then cancel the turn" orderings in the ACP tests, and
 elapsed-time upper bounds. Open: the structural option (owner's decision) and several consecutive green CI runs.
 
+**#450 (scrolling during a reply).** CI run 50694919657 timed out waiting for `scrolledUp`. The log did not
+show the actual position. Locally, delaying the first reply's last frame by 400 ms let the test scroll away
+from the long prompt before the table showed the full reply. Its arrival changed the position to `newBelow`
+before the next prompt. The test now opens one completed MockAgent turn and streams the next after scrolling.
+It passed with the same delay. The delay and diagnostics were removed. The app and time limit are unchanged.
+
 **#440 (native sidebar selection test).** In two of six hosted runs, the Settled table had both rows and the
 model already selected the right session, but AppKit applied the selection by the next 100 ms sample. Loading
 the displayed history can finish after the click updates selection. The test waits for both observable changes.

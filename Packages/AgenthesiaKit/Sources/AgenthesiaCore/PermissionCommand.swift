@@ -25,11 +25,7 @@ public enum PermissionCommand {
     public static func of(_ call: ACP.ToolCall) -> String? {
         guard call.kind == .execute else { return nil }
         if let command = explicitCommand(of: call) { return command }
-        if let input = call.rawInput, let executable = input["command"]?.stringValue,
-            let args = argumentKeys.compactMap({ input[$0] }).first, case .array(let values) = args
-        {
-            return words(.array([.string(executable)] + values))
-        }
+        if let input = call.rawInput?.objectValue, let preview = preview(input) { return preview }
         let candidates: [String?] = [
             (call.content ?? []).compactMap { content -> String? in
                 if case .content(let block) = content, case .text(let text) = block.content { text.text } else { nil }
@@ -39,6 +35,28 @@ public enum PermissionCommand {
         return candidates.lazy.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first {
             !$0.isEmpty
         }
+    }
+
+    /// Keep a single list of argument strings readable. For ambiguous input show the fields as supplied,
+    /// without splitting strings, dropping malformed values or choosing between competing lists.
+    private static func preview(_ input: [String: JSONValue]) -> String? {
+        let lists = argumentKeys.compactMap { input[$0] }
+        // A standalone string was already handled by explicitCommand, including the blank case.
+        if lists.isEmpty, input["command"]?.stringValue != nil { return nil }
+        if lists.count == 1, let values = lists.first?.arrayValue, let executable = input["command"]?.stringValue,
+            !executable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            let arguments = values.compactMap(\.stringValue)
+            if arguments.count == values.count {
+                return ([executable] + arguments).map(quoted).joined(separator: " ")
+            }
+        }
+        let fields = input.filter { $0.key == "command" || argumentKeys.contains($0.key) }
+        guard !fields.isEmpty else { return nil }
+        let encoder = JSONEncoder.rpc
+        encoder.outputFormatting.insert(.sortedKeys)
+        guard let data = try? encoder.encode(fields) else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// The first line of `command`, for a surface that has room for one: VoiceOver's announcement.

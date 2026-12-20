@@ -362,7 +362,9 @@ The oldest pending permission request is docked above the composer card (`Permis
 [ADR-0039's amendment](adr/0039-t3-style-window-layout.md), [behavior](behavior/composer.md#docked-permission-request)).
 `DockedPermission` builds it from `SessionController.pendingPermissions`, which follow the operation until resolution.
 `TranscriptState` applies tool updates to matching pending rows in log order, including during replay. The controller
-refreshes these requests without waiting for a transcript frame. Later tool updates leave the decision row alone. `PermissionCommand` (Core, pure) derives a shell call's command. The buttons wrap
+refreshes these requests without waiting for a transcript frame. Later tool updates leave the decision row alone.
+`PermissionCommand` derives the preview for the session and menu from the current call, preserving ambiguous
+argument fields as JSON. Only `explicitCommand` can qualify for quick approval. The buttons wrap
 (`WrappingLayout`). Each request, updated command or changed diff gets a new card identity, so `PermissionArming` ignores clicks and shortcuts for 400 ms
 after a request appears, including the next one after an answer, and the buttons look disabled meanwhile. The card
 shrinks the table's clip view; the table relayouts and follows the end, which a hosted test covers.

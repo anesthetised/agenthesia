@@ -64,8 +64,10 @@ CI builds with Xcode 27.2 on the `xcode-27` image only, and the app requires mac
 
 **#444 (permission context).** Offscreen requests and replay now follow late operation details until resolution.
 Only complete explicit commands without a diff offer one-time approval on Overview. The session keeps all choices.
-Swift Testing covers pending updates, replay, Copy, options and arming. System notification delivery and VoiceOver
-remain manual checks.
+Swift Testing covers pending updates, replay, Copy, options, arming, ambiguous arguments and a changed
+command in the menu model. A separate MockAgent build in both appearances showed the original command and
+string arguments in the session. Overview offered only Open and Reject Once. The native menu, system
+notification delivery and VoiceOver remain manual checks.
 
 Decided by the owner on 2026-11-10: fixes and measurement first; three lanes in parallel, one agent each in its own
 worktree; M16's verification after M20; M10 after M13.

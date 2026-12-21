@@ -666,7 +666,7 @@ return and uses the latest snapshot. `SystemAttention` clears pending and delive
 
 `SystemAttention` routes a tap via `agenthesia://session/<id>` (`App/Info.plist`) to `RootView`'s `onOpenURL`.
 `WindowTarget` parses the URL for selection only (`SessionWindowModel.activate`). Decisions bypass activation.
-`SessionAttention.reject` rechecks the pending request and one-time rejection option by session and request ID.
+`SessionAttention.reject` rechecks the session, request and operation IDs plus the unique one-time rejection option.
 `AttentionSink.setDock(badge:live:)` carries separate counts for `.needsInput` and all nonfailed owners.
 `SystemAttention` caches the last `DockIconState` to avoid redundant redraws. `DockTileRenderer` hosts `AppIcon`
 while the live count is positive and otherwise removes the custom view so macOS composes `App/AppIcon.icon`.
@@ -891,8 +891,11 @@ request. The discard summary names the branch's remote upstream. Tests use a loc
 For a nested session, `SessionManager.publishCheck` compares the whole worktree and outgoing history with
 the local remote-tracking ref for the base (Create) or session branch (Push). It does not fetch. Git lists
 both sides of renames and files reverted in later commits. The destination and byte-exact outside paths are
-checked before committing and again against the resulting commit. Only that commit is pushed. Create then
-sets tracking explicitly. A late change can leave a local commit for the next attempt.
+checked before committing and again against the resulting commit. The session branch must track its own
+name on subsequent pushes. Immediately before a nested push, `git ls-remote` checks the base or session ref
+at the single push destination against the tracking ref used for the calculation. An outdated tracking ref
+stops publication. Only the checked commit is pushed to the session branch. Create then sets tracking
+explicitly. A late change can leave a local commit for the next attempt.
 
 Sessions in a Git project's own folder ([ADR-0043](adr/0043-sessions-in-the-project-folder.md), see *folder
 sessions* above) have no worktree, so `removableWorktree` fails for them and neither Push nor Open Pull Request… is

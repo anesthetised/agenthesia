@@ -71,7 +71,6 @@ import Testing
         try await SessionWorkspace.push(
             checked,
             from: nested,
-            creating: true,
             environment: ProcessInfo.processInfo.environment
         )
         let remote = fixture.directory.appending(path: "remote.git")

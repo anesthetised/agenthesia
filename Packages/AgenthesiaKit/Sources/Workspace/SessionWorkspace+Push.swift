@@ -92,6 +92,7 @@ extension SessionWorkspace {
         package let outsidePaths: [String]
         package let remote: String
         package let remoteBranch: String
+        let upstreamTip: String
         let tip: String
     }
 
@@ -111,6 +112,12 @@ extension SessionWorkspace {
             guard let upstream = upstream(of: branch, in: directory), upstream.remote != ".",
                 upstream.remoteBranch.hasPrefix("refs/heads/")
             else { throw WorkspaceError(message: "“\(branch)” has no upstream on a remote.") }
+            guard baseBranch != nil || upstream.remoteBranch.utf8.elementsEqual(ref.utf8) else {
+                throw WorkspaceError(
+                    message:
+                        "The upstream of “\(branch)” no longer matches the pull request branch. Check its tracking settings."
+                )
+            }
             let start = try git(["rev-parse", "--verify", upstream.ref], in: directory)
             let tip = try git(["rev-parse", "--verify", ref], in: directory)
             let base = try git(["merge-base", start, tip], in: directory)
@@ -140,6 +147,7 @@ extension SessionWorkspace {
                 outsidePaths: outside.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) },
                 remote: upstream.remote,
                 remoteBranch: String(upstream.remoteBranch.dropFirst("refs/heads/".count)),
+                upstreamTip: start,
                 tip: tip
             )
         }
@@ -148,13 +156,38 @@ extension SessionWorkspace {
     package static func push(
         _ publication: Publication,
         from worktree: Worktree,
-        creating: Bool,
         environment: [String: String]
     ) async throws {
         try await blocking {
-            let branch = creating ? worktree.branch : publication.remoteBranch
+            // A remote rewind can turn an apparently inside-only push into a fast-forward containing
+            // outside files. Verify the advertised ref without changing the user's tracking refs.
+            let remote = publication.remote
+            let directory = worktree.directory
+            let destination = try git(
+                ["remote", "get-url", "--push", "--all", remote],
+                in: directory,
+                environment: environment
+            )
+            guard !destination.isEmpty, !destination.contains("\n") else {
+                throw WorkspaceError(message: "Choose a single push destination for “\(remote)” before publishing.")
+            }
+            let source = try git(["remote", "get-url", remote], in: directory, environment: environment)
+            let ref = "refs/heads/\(publication.remoteBranch)"
+            var values = environment
+            values["GIT_TERMINAL_PROMPT"] = "0"
+            let query = gitProcess(
+                ["ls-remote", "--refs", "--", source == destination ? remote : destination, ref],
+                in: directory,
+                environment: values
+            )
+            let refs = try run(query, timeout: .seconds(30), stopped: "Checking the remote branch timed out.")
+            guard refs.split(separator: "\n").contains("\(publication.upstreamTip)\t\(ref)") else {
+                throw WorkspaceError(
+                    message: "The remote branch changed. Fetch “\(remote)” and review the changes again."
+                )
+            }
             try runPush(
-                ["push", "--no-follow-tags", publication.remote, "\(publication.tip):refs/heads/\(branch)"],
+                ["push", "--no-follow-tags", remote, "\(publication.tip):refs/heads/\(worktree.branch)"],
                 in: worktree.directory,
                 environment: environment,
                 timeout: .seconds(120)

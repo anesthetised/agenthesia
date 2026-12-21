@@ -71,6 +71,9 @@ pane's footer and in the Session menu.
 - Both actions recheck the list and destination before committing and before pushing the checked commit.
   A changed list stops the push. Create updates the list and clears the checkbox, keeping the title and
   description. For Push, choose Push again to see the new list. A local commit may remain.
+- A nested Push refuses an upstream with a different branch name. Both actions verify the remote
+  branch used for comparison at the push destination. If it moved, fetch the remote and review the
+  files again. A remote with multiple push destinations cannot be verified and is refused.
 - Create shows three steps, each with a checkmark when done, a spinner while it runs, a red cross when it failed:
   `Commit uncommitted changes` (on the session branch, `Agenthesia: uncommitted changes before push`, without hooks;
   skipped when there is nothing to commit), `Push <branch> to <remote>` (sets the upstream, never forced, no prompts,
@@ -91,7 +94,7 @@ pane's footer and in the Session menu.
 
 ## Changes
 
-- 2026-12-21, #446. Confirm paths outside the session folder before Create or Push.
+- 2026-12-21, #446. Confirm outside paths and check the remote branch before Create or Push.
 - 2026-12-21, #446. Keep Review and Discard available after a session folder moves. Warn about work left
   after a merge in both Discard Worktree… and Delete Session….
 - 2026-12-19, #446: list outside paths and check the confirmed set against the commit being squashed.

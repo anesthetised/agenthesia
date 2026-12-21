@@ -25,7 +25,6 @@ import Testing
             id: id,
             options: Self.options,
             toolTitle: nil,
-            callTitle: nil,
             toolCall: .init(toolCallId: ACP.ToolCallID(call), title: "Write note.txt")
         )
     }
@@ -206,6 +205,27 @@ import Testing
         live.toggleExpansion(at: 1)
         #expect(live.message(at: 1).markdown == markdown)
         #expect(live.message(at: 1).copyText?() == markdown)
+    }
+
+    @Test func detailsAndCopyKeepTheCommandAtTheTimeOfTheAnswer() async throws {
+        let recorded = try await RecordedTranscript()
+        let id = UUID()
+        try await recorded.append(
+            try SessionEvent.permissionRequested(id: id, toolCall: .init(toolCallId: "run"), options: Self.options)
+                .storedEvent()
+        )
+        try await recorded.apply(
+            .toolCall(.init(toolCallId: "run", title: "Bash", kind: .execute, rawInput: ["command": "swift test"]))
+        )
+        try await recorded.append(
+            try SessionEvent.permissionResolved(id: id, outcome: .selected("reject")).storedEvent()
+        )
+        try await recorded.apply(.toolCallUpdate(.init(toolCallId: "run", rawInput: ["command": "swift build"])))
+        let live = source(recorded)
+        let copy = try #require(live.message(at: 0).copyText?())
+        #expect(copy.contains("swift test") && !copy.contains("swift build"))
+        live.toggleExpansion(at: 0)
+        #expect(live.message(at: 0).markdown == copy)
     }
 
     @Test func theToolRowLeavesItsDiffToTheDockedCardWhileItsRequestIsPending() async throws {

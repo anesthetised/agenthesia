@@ -46,17 +46,12 @@ public struct SessionMenuBarContent: View {
         if !windows.isOpen { Button("Open Agenthesia", action: showWindow) }
     }
 
-    /// An item opens its session. A pending permission turns it into a submenu of the agent's options; Open leads it, as the item opens the
-    /// session otherwise.
+    /// A one-time rejection is the only extra action available without opening the session.
     @ViewBuilder private func entry(_ entry: SessionMenu.Entry) -> some View {
-        if let request = entry.request {
+        if entry.request?.rejectOnce != nil {
             Menu(entry.text) {
-                ForEach(PermissionChoice.choices(for: request, openAlways: true)) { choice in
-                    switch choice {
-                    case .open: Button("Open") { show(entry) }.disabled(entry.url == nil)
-                    case .option(let option): Button(option.name) { entry.answer(option.optionId) }
-                    }
-                }
+                Button("Open") { show(entry) }.disabled(entry.url == nil)
+                Button("Reject once", action: entry.reject)
             }
         } else {
             Button(entry.text) { show(entry) }.disabled(entry.url == nil)

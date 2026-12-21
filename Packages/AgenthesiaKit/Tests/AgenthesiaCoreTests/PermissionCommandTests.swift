@@ -1,4 +1,5 @@
 import ACP
+import Foundation
 import JSONRPC
 import Testing
 
@@ -56,9 +57,61 @@ struct PermissionCommandTests {
         // Not a shell wrapper: the program and its arguments stay.
         let script = call(rawInput: ["command": ["bash", "build.sh", "--fast"]])
         #expect(PermissionCommand.of(script) == "bash build.sh --fast")
-        // A wrapper with several script words keeps them as separate words.
+        // "a b" is the shell's $0, not an argument to echo.
         let words = call(rawInput: ["command": ["zsh", "-c", "echo", "a b"]])
-        #expect(PermissionCommand.of(words) == "echo 'a b'")
+        #expect(PermissionCommand.of(words) == "zsh -c echo 'a b'")
+        let flags = call(rawInput: ["command": ["/bin/bash", "-ec", "false; echo skipped"]])
+        #expect(PermissionCommand.of(flags) == "/bin/bash -ec 'false; echo skipped'")
+    }
+
+    @Test func aCustomProgramNamedLikeAShellKeepsItsExecutableAndArguments() {
+        let local = call(rawInput: ["command": ["./tools/bash", "-c", "echo hello"]])
+        #expect(PermissionCommand.explicitCommand(of: local) == "./tools/bash -c 'echo hello'")
+        let absolute = call(rawInput: ["command": ["/tmp/sh", "-lc", "pwd"]])
+        #expect(PermissionCommand.explicitCommand(of: absolute) == "/tmp/sh -lc pwd")
+        #expect(PermissionCommand.explicitCommand(of: call(rawInput: ["command": ["", "echo"]])) == nil)
+        #expect(PermissionCommand.explicitCommand(of: call(rawInput: ["command": ["  "]])) == nil)
+        #expect(PermissionCommand.explicitCommand(of: call(rawInput: ["command": []])) == nil)
+    }
+
+    @Test func aSeparateArgumentListNeverAuthorizesTheExecutableAlone() {
+        for key in ["args", "arguments", "argv"] {
+            let command = call(rawInput: .object(["command": "git", key: ["push", "--force"]]))
+            #expect(PermissionCommand.explicitCommand(of: command) == nil)
+            #expect(PermissionCommand.of(command) == "git push --force")
+        }
+        let shell = call(rawInput: ["command": "sh", "args": ["-c", "echo hello"]])
+        #expect(PermissionCommand.of(shell) == "sh -c 'echo hello'")
+    }
+
+    @Test func ambiguousCommandsPreserveEveryCommandFieldWithoutGuessing() throws {
+        let inputs: [JSONValue] = [
+            ["command": "git", "args": "push --force"],
+            ["command": ["git", "push"], "arguments": ["--force"]],
+            ["command": "git", "args": ["status"], "arguments": "push", "argv": ["--force"]],
+            ["command": "git", "argv": ["push", 1, "--force"]],
+            ["command": "git", "args": .null],
+            ["args": ["git", "push", "--force"]],
+            ["command": ["git", 1, "push"]],
+            ["command": 3],
+        ]
+        for input in inputs {
+            var fields = try #require(input.objectValue)
+            fields["description"] = "Unrelated"
+            let operation = call(title: "Shell", content: [text("git status")], rawInput: .object(fields))
+            #expect(PermissionCommand.explicitCommand(of: operation) == nil)
+            let preview = try #require(PermissionCommand.of(operation))
+            #expect(try JSONDecoder.rpc.decode(JSONValue.self, from: Data(preview.utf8)) == input)
+        }
+    }
+
+    @Test func aStructuredCommandExcludesDescriptionsAndBlankInput() {
+        let title = call(title: "Bash", content: [text("Run tests")])
+        #expect(PermissionCommand.explicitCommand(of: title) == nil)
+        #expect(PermissionCommand.explicitCommand(of: call(rawInput: ["command": " \n"])) == nil)
+        #expect(PermissionCommand.explicitCommand(of: call(kind: .edit, rawInput: ["command": "ls"])) == nil)
+        let invocation = call(rawInput: ["command": ["zsh", "-lc", "swift test"]])
+        #expect(PermissionCommand.explicitCommand(of: invocation) == "swift test")
     }
 
     @Test func theSourcesAreTriedInOrder() {
@@ -68,12 +121,11 @@ struct PermissionCommandTests {
             rawInput: ["command": "raw"]
         )
         #expect(PermissionCommand.of(all) == "raw")
-        // Not a string or an array of strings: the next source.
+        // Without command fields, fall back to text and then the title.
         #expect(
-            PermissionCommand.of(call(title: "Title", content: [text("Content")], rawInput: ["command": 3]))
+            PermissionCommand.of(call(title: "Title", content: [text("Content")], rawInput: ["cwd": "/tmp"]))
                 == "Content"
         )
-        #expect(PermissionCommand.of(call(title: "Title", rawInput: ["command": ["a", 1]])) == "Title")
         #expect(
             PermissionCommand.of(call(title: "Title", content: [.diff(.init(path: "a", oldText: nil, newText: ""))]))
                 == "Title"

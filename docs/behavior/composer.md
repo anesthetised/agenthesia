@@ -164,20 +164,26 @@ instead. The draft before a session exists is described in [session-start.md](se
   expands the others in place. The card is at most 40 % of the column's height; the diff scrolls inside it.
 - A shell call (kind `execute`) shows its command below the title, whole, in monospaced selectable text that wraps. It
   scrolls inside the card beyond about six lines, as the diff does. The command is `rawInput.command` when that is a
-  string; when it is an argument array, the arguments joined with shell quoting, without a leading `bash -lc` or
-  `sh -c`; else the call's first text content; else its title (`PermissionCommand`). A title that is the command is
-  not shown twice. The card follows the tool call: a `rawInput` or content that arrives after the request replaces
+  string. An argument array uses shell quoting and must name a nonblank executable. For `bash`, `sh` or `zsh`
+  (bare or in `/bin`) with `-c` or `-lc` and a single script argument, only that script appears. Other executable
+  paths and additional positional arguments keep the whole invocation visible. With separate arguments, the
+  card quotes a single string list after a string executable. Ambiguous inputs show the original command and
+  argument fields together as JSON. Without these fields the card uses
+  the first text content, then the title. A title matching the command appears once.
+  The card follows the tool call. A `rawInput` or content update that arrives after the request replaces
   what the card shows (#375).
 - Buttons follow the agent's order and names, each with its shortcut beside it (`⌥⌘1` to `⌥⌘9` for the first nine);
   they wrap instead of truncating, and none is the default. An "always" option's tooltip is `“Always” is remembered by
   the agent, not by Agenthesia.`
 - The card never takes focus: Return and Escape stay with the composer. Only a click or ⌥⌘1…⌥⌘9 answers.
-- For 400 ms after a request appears, including the next one after an answer, and after its command arrives or
-  changes, the buttons look disabled and ignore clicks and shortcuts. *Why:* a double click or a held ⌥⌘1 meant for
-  one request would otherwise answer the next, which appears under the same pointer, and a click meant for one command
-  would approve another.
-- VoiceOver announces `Permission request: <kind> · <paths>`, then `: ` and the first line of the command (at most 200
-  characters) for a shell call, with `, 3 pending` when several are.
+- While the session saves updates to a pending operation, it ignores answers to that operation until the last
+  update takes effect. Other requests can still be answered. If saving fails, the session cancels pending requests.
+- For 400 ms after a request appears or its operation changes (including the kind, paths, command or diff), the
+  buttons look disabled and ignore clicks and shortcuts. This prevents a double click or held ⌥⌘1 from approving
+  the next request or a different operation under the same pointer.
+- When a request appears or its operation changes, VoiceOver announces `Permission request: <kind> · <paths>`,
+  then `: ` and the first line of the command (at most 200 characters) for a shell call, with `, 3 pending`
+  when several are.
 
 ## Docked questions
 
@@ -246,6 +252,10 @@ such as Claude's AskUserQuestion, is answered from the composer, as in T3 Code (
 
 ## Changes
 
+- 2026-12-21, #444. Keep separate command arguments visible in the session.
+
+- 2026-12-19, #444. Ignore answers during operation updates, rearm and announce changes to the target or kind,
+  and preserve custom executable paths and extra shell arguments.
 - 2026-12-12, #357: Return can send while only incoming messages are held. The button shows Send.
   A failed automatic send shows its reason above the composer, also after Continue.
 - 2026-12-12, #383: paste and drop images as file attachments, including in the first message.

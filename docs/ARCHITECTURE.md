@@ -360,10 +360,15 @@ Composer errors show as a `FailureBanner` above the card.
 
 The oldest pending permission request is docked above the composer card (`PermissionDock`,
 [ADR-0039's amendment](adr/0039-t3-style-window-layout.md), [behavior](behavior/composer.md#docked-permission-request)).
-`DockedPermission` builds it from `SessionController.pendingPermissions`, which carry the tool call as known when the
-agent asked; `SessionController` merges later `rawInput` and content of the call into the pending request when it
-publishes the transcript. `PermissionCommand` (Core, pure) derives a shell call's command. The buttons wrap
-(`WrappingLayout`). Each request gets a new card identity, so `PermissionArming` ignores clicks and shortcuts for 400 ms
+`DockedPermission` builds it from `SessionController.pendingPermissions`, which follow the operation until resolution.
+`TranscriptState` applies tool updates to matching pending rows in log order, including during replay. The controller
+refreshes these requests without waiting for a transcript frame. Later tool updates leave the decision row alone.
+`PendingPermission.operationID` changes with each committed change to the operation, including a return to an
+earlier value. A notification can reject only the same request and operation. Quick actions require a single
+option of that kind and an ID unique across all choices.
+`PermissionCommand` derives the preview for the session and menu from the current call, preserving ambiguous
+argument fields as JSON. Only `explicitCommand` can qualify for quick approval. The buttons wrap
+(`WrappingLayout`). Each request, updated command or changed diff gets a new card identity, so `PermissionArming` ignores clicks and shortcuts for 400 ms
 after a request appears, including the next one after an answer, and the buttons look disabled meanwhile. The card
 shrinks the table's clip view; the table relayouts and follows the end, which a hosted test covers.
 [ADR-0042](adr/0042-allow-edits-in-this-worktree.md) (deferred) would add a pill while edits are allowed.
@@ -513,7 +518,7 @@ so the first row need not wait for a new table. A query change never animates. A
 Each row carries its project (`nil` while unknown). `ProjectBadge.initials` draws a row's badge; its tint is a 64-bit
 FNV-1a hash of the name, since `hashValue` changes per launch. `SidebarReason` (Core, pure) derives a row's reason from
 `LiveSession.Activity`, so it never contradicts the status symbol; a permission request that names its call only by id
-takes the title the agent reported earlier (`PendingPermission.callTitle`), and the running turn's origin label comes
+takes the latest reported title (`PendingPermission.callTitle`), and the running turn's origin label comes
 from `TranscriptState.turnOrigin`. `SubtitleLayout` lays out the second line. The time is the last activity:
 `SessionController.lastActivity` for a live session (the minute of the last stored event, set at most once a minute and
 seeded when history loads), `PersistenceStore.lastEvents()` for a saved one (`SessionLibrary.lastEvents()` returns it
@@ -588,7 +593,7 @@ a session; any assignment to `showingSetup` leaves the board), `showBoard()` (th
 `SessionBoard` builds `SessionCard.Content` for each live row of an unfiltered `SessionSidebar`: the row's title,
 project and reason (`SessionWindowModel.reason(of:)`, shared with the row), `SessionSidebar.shelfTime`, the agent's last
 line (`TranscriptState.agentLastLine`, Core, pure) and the oldest pending permission with `PermissionChoice.choices`
-under the plain rule. A card's options reuse `DockedPermission`'s operation line, `PermissionArming` and
+for the visible operation. A card's options reuse `DockedPermission`'s operation line, `PermissionArming` and
 `WrappingLayout`, and answer through `SessionController.answerPermission`; its context menu is `SessionRowMenu`, the
 rows' own.
 
@@ -648,7 +653,7 @@ return and uses the latest snapshot. `SystemAttention` clears pending and delive
 
 `SystemAttention` routes a tap via `agenthesia://session/<id>` (`App/Info.plist`) to `RootView`'s `onOpenURL`.
 `WindowTarget` parses the URL for selection only (`SessionWindowModel.activate`). Decisions bypass activation.
-`SessionAttention.decide` rechecks the pending request and one-time option by session and request ID.
+`SessionAttention.reject` rechecks the session, request and operation IDs plus the unique one-time rejection option.
 `AttentionSink.setDock(badge:live:)` carries separate counts for `.needsInput` and all nonfailed owners.
 `SystemAttention` caches the last `DockIconState` to avoid redundant redraws. `DockTileRenderer` hosts `AppIcon`
 while the live count is positive and otherwise removes the custom view so macOS composes `App/AppIcon.icon`.
@@ -657,9 +662,9 @@ The menu bar item ([ADR-0046](adr/0046-session-board-and-menu-bar.md), [behavior
 `MenuBarExtra` scene in `App/` holding two UI views, `SessionMenuBarLabel` and `SessionMenuBarContent`, which read
 `SessionManager` and rebuild when it changes. `SessionMenu` derives the entries from `SessionSidebar.needsYou` and the
 Working section (`LiveSession.reason`; `PlanProgress.current` or `SessionSidebar.shelfTime`), a session opens through
-its `WindowTarget` URL as a notification does, and an option answers through `SessionController.answerPermission`.
-`PermissionChoice` (Core, pure) derives the menu's choices with `openAlways` and the [board's](behavior/board.md)
-from diff content and `PermissionCommand.isCutOnBoard`. `WindowPresence` counts visible main-capable windows from
+its `WindowTarget` URL as a notification does. Background menus and banners only offer a one-time rejection.
+`PermissionChoice` permits a one-time approval on the [board](behavior/board.md) only for an explicit, fully
+displayed command without a diff. `WindowPresence` counts visible main-capable windows from
 AppKit window notifications. Tests cover view sizes and entries as data. Only the running app can exercise the system
 item itself (see [M16](PLAN.md#m16-multi-agent-workflow-2026-11-07) for the scope of those checks).
 

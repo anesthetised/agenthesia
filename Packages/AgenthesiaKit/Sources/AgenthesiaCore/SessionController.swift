@@ -18,11 +18,14 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         public let options: [ACP.PermissionOption]
         /// What the agent wants to do, as named when it asked.
         public let toolTitle: String?
-        /// ``toolTitle``, or else the title the agent reported when it announced the call; the sidebar's reason.
-        public let callTitle: String?
-        /// The tool call as known when the agent asked, which the docked card shows (ADR-0039). Later updates of the
-        /// call, such as `rawInput` that arrives after the request, are merged in as they are published.
-        public internal(set) var toolCall: ACP.ToolCall
+        /// The sidebar follows the latest title, even when the request named the call only by ID.
+        public var callTitle: String? { toolCall.title.isEmpty ? nil : toolCall.title }
+        /// A stale action stays stale even if the agent later restores the original command.
+        package private(set) var operationID = UUID()
+        /// The operation as recorded so far, including updates that arrive while the session is in the background.
+        public internal(set) var toolCall: ACP.ToolCall {
+            didSet { operationID = UUID() }
+        }
     }
 
     /// A committed form awaiting an answer, oldest first. Draft values belong to the view.
@@ -360,7 +363,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     private func begin(_ baseline: @escaping @MainActor () async throws -> [NewEvent]) async throws {
         var updates: [NewEvent] = []
         for (id, update, raw) in startupUpdates where id == session.agentSessionID {
-            updates += try updateEvents(update, raw: raw)
+            updates += try updateEvents(update, raw: raw).events
         }
         startupUpdates.removeAll()
         startupBytes = 0
@@ -1193,16 +1196,12 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         guard transcript.sequence != reduced.sequence else { return }
         transcript = reduced
         if title != reduced.title { title = reduced.title }
-        refreshPendingCalls()
     }
 
-    /// An agent may send a call's `rawInput` or content after it asked for permission; the card shows them.
+    /// A session on Overview may have no window publishing its transcript.
     private func refreshPendingCalls() {
         for index in pendingPermissions.indices {
-            var call = pendingPermissions[index].toolCall
-            guard let live = reduced.toolCall(call.toolCallId) else { continue }
-            if let rawInput = live.rawInput { call.rawInput = rawInput }
-            if let content = live.content { call.content = content }
+            guard let call = reduced.permissionCall(pendingPermissions[index].id) else { continue }
             if call != pendingPermissions[index].toolCall { pendingPermissions[index].toolCall = call }
         }
     }
@@ -1230,7 +1229,15 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             return
         }
         guard recording, sessionId == session.agentSessionID else { return }
-        do { try await record(updateEvents(update, raw: rawNotification)) } catch { await fail(error) }
+        do {
+            let (events, operation) = try updateEvents(update, raw: rawNotification)
+            // Reserve before yielding. The log would otherwise put a new operation before an answer to the
+            // old one. An overlapping update keeps its own hold, and cancellation can still settle the request.
+            let affected = operation.map { call in permissions.keys.filter { permissions[$0]?.call == call } } ?? []
+            for id in affected { permissions[id]?.updates += 1 }
+            defer { for id in affected { permissions[id]?.updates -= 1 } }
+            try await record(events)
+        } catch { await fail(error) }
     }
 
     @MainActor public func requestPermission(
@@ -1243,7 +1250,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         }
         let id = UUID()
         // Turn completion can cancel a request while its initial write is still suspended.
-        permissions[id] = Permission(options: options)
+        permissions[id] = Permission(call: toolCall.toolCallId, options: options)
         do {
             try await record([
                 try SessionEvent.permissionRequested(id: id, toolCall: toolCall, options: options).storedEvent()
@@ -1255,17 +1262,10 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         if status == .running, !Task.isCancelled, permissions[id]?.response == nil {
             // The request may name the call only by id; the log has the title the agent reported earlier.
             let reported =
-                reduced.items.last(where: { $0.permission?.requestID == id })?.permission?.toolCall
+                reduced.permissionCall(id)
                 ?? .init(toolCallId: toolCall.toolCallId, title: toolCall.title ?? "")
-            let callTitle = toolCall.title ?? (reported.title.isEmpty ? nil : reported.title)
             pendingPermissions.append(
-                PendingPermission(
-                    id: id,
-                    options: options,
-                    toolTitle: toolCall.title,
-                    callTitle: callTitle,
-                    toolCall: reported
-                )
+                PendingPermission(id: id, options: options, toolTitle: toolCall.title, toolCall: reported)
             )
             publishTranscript()
             await withTaskCancellationHandler {
@@ -1304,7 +1304,7 @@ public final class SessionController: ACP.AgentConnectionDelegate {
 
     /// Answers a pending request with one of its offered options. Returns `false` for stale or repeated answers.
     @discardableResult public func answerPermission(_ id: UUID, with option: ACP.PermissionOptionID) -> Bool {
-        guard status == .running, let permission = permissions[id], permission.response == nil,
+        guard status == .running, let permission = permissions[id], permission.response == nil, permission.updates == 0,
             permission.options.contains(where: { $0.optionId == option })
         else { return false }
         resolvePermission(id, .selected(option))
@@ -1333,7 +1333,9 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     }
 
     private struct Permission {
+        let call: ACP.ToolCallID
         let options: [ACP.PermissionOption]
+        var updates = 0
         var response: ACP.PermissionOutcome?
         var waiter: CheckedContinuation<Void, Never>?
         /// The latest resolution write.
@@ -1435,7 +1437,10 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         var committed: Task<Void, any Error>?
     }
 
-    private func updateEvents(_ update: ACP.SessionUpdate, raw: Data) throws -> [NewEvent] {
+    private func updateEvents(
+        _ update: ACP.SessionUpdate,
+        raw: Data
+    ) throws -> (events: [NewEvent], operation: ACP.ToolCallID?) {
         let original = try ACP.RecordedSessionUpdate(rawNotification: raw)
         guard original.sessionId == session.agentSessionID else { throw SessionError.invalidState }
         var events = [NewEvent(kind: SessionEvent.updateKind, payload: raw)]
@@ -1443,7 +1448,17 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         if case .configOptions(let options) = update, update != original.update {
             events.append(try SessionEvent.configOptions(options.configOptions).storedEvent())
         }
-        return events
+        // Use the operation replay will see. Status and output alone leave a permission unchanged.
+        let operation: ACP.ToolCallID?
+        switch original.update {
+        case .toolCall(let call): operation = call.toolCallId
+        case .toolCallUpdate(let call)
+        where call.title != nil || call.name != nil || call.kind != nil
+            || call.content != nil || call.locations != nil || call.rawInput != nil:
+            operation = call.toolCallId
+        default: operation = nil
+        }
+        return (events, operation)
     }
 
     /// An ordinary write lost a race with session failure. The log itself may still be writable.
@@ -1496,11 +1511,13 @@ public final class SessionController: ACP.AgentConnectionDelegate {
     /// Applies events stored in the session's log. Events that another writer appended before them and this controller
     /// has not applied are read first, instead of failing the session (#355); events it applied already are skipped.
     private func receive(_ stored: [StoredEvent]) async throws {
+        let previous = reduced.sequence
         let options = reduced.sequence == 0 ? nil : reduced.configOptions
         if let first = stored.first, first.sequence > reduced.sequence + 1 {
             try await load(through: first.sequence - 1)
         }
         for event in stored where event.sequence > reduced.sequence { try reduced.apply(event) }
+        if reduced.lastPermissionUpdate > previous { refreshPendingCalls() }
         if reduced.configOptions != options {
             onConfigOptions?(reduced.configOptions)
             // The agent may itself move an option to its pending value.

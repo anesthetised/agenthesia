@@ -17,9 +17,9 @@ struct DockedPermission: Equatable {
     }
 
     var id: UUID { request.id }
-    /// The card's identity: a new request, or a command the agent filled in or changed while the card was shown,
-    /// restarts arming, so a click meant for what was shown before does not approve what is shown now.
-    var identity: [String] { [request.id.uuidString, command ?? ""] }
+    /// The pending call follows operation fields only. Changing a target, kind, command or diff restarts
+    /// arming and announces the new operation even when the request ID stays the same.
+    var identity: UUID { request.operationID }
     var options: [ACP.PermissionOption] { request.options }
     /// `1 of 3` while several requests are pending; there is no navigation between them.
     var counter: String? { count > 1 ? "1 of \(count)" : nil }
@@ -71,7 +71,8 @@ struct DockedPermission: Equatable {
         arming: PermissionArming,
         at now: ContinuousClock.Instant = .now
     ) -> Bool {
-        guard arming.accepts(at: now), options.indices.contains(index) else { return false }
+        guard arming.accepts(at: now), options.indices.contains(index), session.pendingPermissions.first == request
+        else { return false }
         return session.answerPermission(id, with: options[index].optionId)
     }
 }
@@ -96,7 +97,7 @@ struct PermissionDock: View {
 
     var body: some View {
         if let docked = DockedPermission(session.pendingPermissions) {
-            // A new identity per request, or per command, restarts arming and collapses the extra files.
+            // A new operation restarts arming and collapses the extra files.
             PermissionCard(docked: docked, session: session, maxHeight: maxHeight).id(docked.identity)
         }
     }

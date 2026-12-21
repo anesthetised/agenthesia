@@ -16,8 +16,10 @@ notifications and the Dock still reflect those sessions ([ADR-0026](../adr/0026-
 - Clicking the banner opens the session. A lone blank draft or [board](board.md) shows it in place. Otherwise
   its window comes forward or one opens. This never starts an agent
   ([ADR-0030](../adr/0030-notification-activation-and-identity.md)).
-- Only a permission request with both one-time options offers `Allow once` and `Reject`, even for an edit with
-  a diff. Either answers that request in the background. A request already answered elsewhere is ignored.
+- A permission banner offers **Reject once** for a single one-time rejection with a unique ID.
+  The action is ignored after an answer or any change to the operation, even if the command later
+  changes back. Updates do not post a second banner. If leaving the session triggers another banner
+  after the title changes, it reads `Permission needed`. Approvals require the session or the board.
 
 ## Dock
 
@@ -38,4 +40,6 @@ notifications and the Dock still reflect those sessions ([ADR-0026](../adr/0026-
 
 ## Changes
 
+- 2026-12-21, #444. Ignore stale rejection actions and omit stale titles from new banners.
+- 2026-12-19, #444. Remove the approval action from permission banners.
 - 2026-12-12, #388: documented current notification actions, Dock counts and quit confirmation from the code.

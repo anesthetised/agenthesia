@@ -1,6 +1,7 @@
 import ACP
 import AppKit
 import Foundation
+import JSONRPC
 import Persistence
 import SwiftUI
 import TestSupport
@@ -58,7 +59,7 @@ import Testing
         await manager.closeAll()
     }
 
-    @Test func aPermissionRequestIsANeedsYouEntryWithTheTitleAndReasonAndAnswersFromTheMenu() async throws {
+    @Test func thePermissionMenuNamesTheCommandAndOffersOnlyOneTimeRejection() async throws {
         let (directory, manager, agent) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         let owner = manager.start(directory: directory, agent: agent)
@@ -66,7 +67,12 @@ import Testing
         let controller = try #require(owner.controller)
         let turn = Task { await owner.send("slow") }
         await eventually { controller.status == .running }
-        let call = ACP.ToolCallUpdate(toolCallId: "run", title: "swift test", kind: .execute)
+        let call = ACP.ToolCallUpdate(
+            toolCallId: "run",
+            title: "git status",
+            kind: .execute,
+            rawInput: ["command": "git status"]
+        )
         let agentID = try #require(controller.session.agentSessionID)
         let options: [ACP.PermissionOption] = [
             .init(optionId: "allow", name: "Allow once", kind: .allowOnce),
@@ -79,27 +85,47 @@ import Testing
         #expect(menu.working.isEmpty)
         let entry = try #require(menu.needsYou.first)
         #expect(menu.needsYou.count == 1)
-        #expect(entry.text == "\(controller.session.title ?? "New Session") · \(owner.reason ?? "")")
-        #expect(entry.text.hasSuffix("· Allow? swift test"))
+        #expect(entry.text == "\(controller.session.title ?? "New Session") · Allow? git status")
         #expect(entry.request?.id == controller.pendingPermissions.first?.id)
         #expect(entry.sessionID == controller.session.id)
         #expect(entry.url == WindowTarget.session(controller.session.id).url)
-        #expect(
-            entry.request.map { PermissionChoice.choices(for: $0, openAlways: true) } == [
-                .open, .option(options[0]), .option(options[1]),
-            ]
-        )
+        #expect(entry.request?.rejectOnce == options[1])
 
-        entry.answer("no")
+        // The title stays the same while the pending operation changes without a transcript window.
+        func updateCommand(_ input: JSONValue) async throws -> SessionMenu.Entry {
+            let update = ACP.SessionUpdate.toolCallUpdate(.init(toolCallId: "run", rawInput: input))
+            let notification = try JSONValue(encoding: ACP.V1.SessionNotification(sessionId: agentID, update: update))
+            let raw = try JSONEncoder().encode(Message.notification(method: "session/update", params: notification))
+            await controller.sessionUpdate(update, in: agentID, rawNotification: raw)
+            return try #require(SessionMenu(owners: manager.owners).needsYou.first)
+        }
+
+        let changed = try await updateCommand(["command": "git", "args": ["push", "--force"]])
+        #expect(changed.text.hasSuffix(" · Allow? git push --force"))
+        let pending = try #require(changed.request)
+        #expect(pending.id == entry.request?.id)
+        #expect(PermissionChoice.choices(for: pending) == [.open, .option(options[1])])
+        entry.reject()
+        #expect(controller.pendingPermissions.first == pending)
+
+        let restored = try await updateCommand(["command": "git status"])
+        #expect(restored.text == entry.text)
+        entry.reject()
+        #expect(controller.pendingPermissions.first == restored.request)
+
+        let malformed = try await updateCommand(["command": "git", "args": ["push", 1, "--force"]])
+        #expect(malformed.text.hasSuffix(#" · Allow? {"args":["push",1,"--force"],"command":"git"}"#))
+        malformed.reject()
         #expect(await answer.value == .selected("no"))
         // Answered, the request is gone and a second answer from a stale menu does nothing.
-        entry.answer("allow")
+        malformed.reject()
         await owner.stop()
         await turn.value
         await manager.closeAll()
     }
 
-    @Test func anEntryAnswersTheRequestItListedNotTheOneThatIsFirstNow() async throws {
+    @Test(arguments: [false, true])
+    func anEntryAnswersTheRequestItListedNotTheOneThatIsFirstNow(ambiguous: Bool) async throws {
         let (directory, manager, agent) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         let owner = manager.start(directory: directory, agent: agent)
@@ -117,7 +143,9 @@ import Testing
         await eventually { controller.pendingPermissions.count == 1 }
         let firstID = try #require(controller.pendingPermissions.first?.id)
         let secondCall = ACP.ToolCallUpdate(toolCallId: "second", title: "swift test", kind: .execute)
-        let second = Task { await controller.requestPermission(for: secondCall, options: options, in: agentID) }
+        var choices = options
+        if ambiguous { choices.append(.init(optionId: "skip", name: "Skip", kind: .rejectOnce)) }
+        let second = Task { await controller.requestPermission(for: secondCall, options: choices, in: agentID) }
         await eventually { controller.pendingPermissions.count == 2 }
 
         // The menu lists the first request; it is answered elsewhere while the menu is open.
@@ -129,8 +157,17 @@ import Testing
         #expect(remaining.id != firstID)
 
         // The click on the gone request does nothing: the second one is still pending.
-        entry.answer("allow")
+        entry.reject()
         #expect(controller.pendingPermissions.map(\.id) == [remaining.id])
+
+        let refreshed = try #require(SessionMenu(owners: manager.owners).needsYou.first)
+        if ambiguous {
+            #expect(refreshed.request?.rejectOnce == nil)
+            refreshed.reject()
+            #expect(controller.pendingPermissions.first == remaining)
+        } else {
+            #expect(refreshed.request?.rejectOnce == options[1])
+        }
 
         await owner.stop()
         _ = await second.value

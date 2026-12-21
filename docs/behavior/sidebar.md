@@ -122,7 +122,8 @@ The reason follows the status, so it never contradicts the symbol (`SidebarReaso
 
 `Allow?` names the oldest pending request, the one the permission shortcuts answer. Its tool title is agent-authored:
 it is reduced to its first non-empty line, whitespace collapsed, at most 120 characters with `…`. A request that names
-its call only by id takes the title the agent reported for that call.
+its call only by id takes the title the agent reported for that call. A new title replaces the earlier one
+while the request is pending.
 
 ## Search
 
@@ -220,6 +221,7 @@ their next refresh, and a finished deletion triggers one in every window.
 
 ## Changes
 
+- 2026-12-21, #444. Keep the requested operation’s title current.
 - 2026-12-12, #383: Delete names the image attachment folder when it goes to the Trash.
 
 - 2026-12-12, #423: a row appears immediately on arrival in either list. The Working header appears with its first row.

@@ -158,18 +158,24 @@ import Testing
         await fixture.close()
     }
 
-    @Test func aPermissionCardOffersOpenFirstOnlyForARequestWithADiff() async throws {
+    @Test func aPermissionCardCanOnlyGrantACompleteCommandWithoutADiff() async throws {
         let fixture = try Fixture()
         let (owner, controller) = try await fixture.start()
         let turn = Task { await owner.send("slow") }
         await eventually { controller.status == .running }
         let agentID = try #require(controller.session.agentSessionID)
 
-        let command = ACP.ToolCallUpdate(toolCallId: "run", title: "swift test", kind: .execute)
+        let command = ACP.ToolCallUpdate(
+            toolCallId: "run",
+            title: "Bash",
+            kind: .execute,
+            rawInput: ["command": "swift test"]
+        )
         let commandAnswer = Task { await controller.requestPermission(for: command, options: options, in: agentID) }
         await eventually { !controller.pendingPermissions.isEmpty }
         let asking = try #require(SessionBoard.cards(fixture.model).first)
-        #expect(asking.activity == .needsInput && asking.reason == "Allow? swift test")
+        #expect(asking.activity == .needsInput && asking.reason == nil && asking.lastLine == nil)
+        #expect(asking.turnStartedAt == nil && !asking.accessibilityLabel().contains("Working"))
         #expect(asking.choices == options.map(PermissionChoice.option))
         // The card answers through `answerPermission`, like every other surface.
         let request = try #require(asking.request)
@@ -185,7 +191,7 @@ import Testing
         let editAnswer = Task { await controller.requestPermission(for: edit, options: options, in: agentID) }
         await eventually { !controller.pendingPermissions.isEmpty }
         let editing = try #require(SessionBoard.cards(fixture.model).first)
-        #expect(editing.choices == [.open] + options.map(PermissionChoice.option))
+        #expect(editing.choices == [.open, .option(options[1])])
         let pending = try #require(editing.request)
         controller.answerPermission(pending.id, with: "no")
         #expect(await editAnswer.value == .selected("no"))
@@ -269,7 +275,7 @@ import Testing
         // Twenty lines show as four; Open's button may change the height of the buttons a little.
         #expect(twenty.height > one.height && twenty.height < four.height + 4 * 13)
         #expect(one.choices.first == .option(options[0]) && four.choices.first == .option(options[0]))
-        #expect(twenty.choices == [.open] + options.map(PermissionChoice.option))
+        #expect(twenty.choices == [.open, .option(options[1])])
         await owner.stop()
         await turn.value
         await fixture.close()

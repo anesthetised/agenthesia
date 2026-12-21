@@ -7,12 +7,11 @@ import UserNotifications
     /// What a notification carries and what its buttons do. Pure, so it is tested without the system.
     struct Payload: Equatable {
         static let decisionCategory = "agenthesia.decision"
-        static let allow = "agenthesia.allow"
         static let reject = "agenthesia.reject"
 
         enum Route: Equatable {
             case open(sessionID: UUID)
-            case decide(sessionID: UUID, requestID: UUID, allow: Bool)
+            case reject(sessionID: UUID, requestID: UUID, operationID: UUID)
         }
 
         let title: String
@@ -26,9 +25,10 @@ import UserNotifications
             body = notice.body
             var info = ["session": notice.sessionID.uuidString]
             switch notice.kind {
-            case .permission(let requestID, let canDecide):
+            case .permission(let requestID, let rejectOperationID):
                 info["request"] = requestID.uuidString
-                category = canDecide ? Self.decisionCategory : nil
+                info["operation"] = rejectOperationID?.uuidString
+                category = rejectOperationID == nil ? nil : Self.decisionCategory
                 sound = true
             case .input(let requestID):
                 info["request"] = requestID.uuidString
@@ -44,15 +44,17 @@ import UserNotifications
             userInfo = info
         }
 
-        /// A tap opens the session; the buttons answer the permission request they belong to.
+        /// A tap opens the session. Only a one-time rejection can be sent from a banner.
         static func route(action: String, userInfo: [String: String]) -> Route? {
             guard let session = userInfo["session"].flatMap(UUID.init(uuidString:)) else { return nil }
             switch action {
             case UNNotificationDefaultActionIdentifier:
                 return .open(sessionID: session)
-            case allow, reject:
-                guard let request = userInfo["request"].flatMap(UUID.init(uuidString:)) else { return nil }
-                return .decide(sessionID: session, requestID: request, allow: action == allow)
+            case reject:
+                guard let request = userInfo["request"].flatMap(UUID.init(uuidString:)),
+                    let operation = userInfo["operation"].flatMap(UUID.init(uuidString:))
+                else { return nil }
+                return .reject(sessionID: session, requestID: request, operationID: operation)
             default:
                 return nil
             }
@@ -84,10 +86,7 @@ import UserNotifications
         center.setNotificationCategories([
             UNNotificationCategory(
                 identifier: Payload.decisionCategory,
-                actions: [
-                    UNNotificationAction(identifier: Payload.allow, title: "Allow once"),
-                    UNNotificationAction(identifier: Payload.reject, title: "Reject"),
-                ],
+                actions: [UNNotificationAction(identifier: Payload.reject, title: "Reject once")],
                 intentIdentifiers: []
             )
         ])
@@ -127,8 +126,8 @@ import UserNotifications
         switch Payload.route(action: action, userInfo: userInfo) {
         case .open(let sessionID):
             if let url = WindowTarget.session(sessionID).url { open(url) }
-        case .decide(let sessionID, let requestID, let allow):
-            attention?.decide(requestID: requestID, in: sessionID, allow: allow)
+        case .reject(let sessionID, let requestID, let operationID):
+            attention?.reject(requestID: requestID, operationID: operationID, in: sessionID)
         case nil:
             break
         }

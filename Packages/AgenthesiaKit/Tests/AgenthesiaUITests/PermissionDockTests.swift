@@ -18,7 +18,7 @@ import Testing
     ]
 
     private func request(_ call: ACP.ToolCall) -> SessionController.PendingPermission {
-        .init(id: UUID(), options: options, toolTitle: call.title, callTitle: call.title, toolCall: call)
+        .init(id: UUID(), options: options, toolTitle: call.title, toolCall: call)
     }
 
     @Test func theCardShowsTheOldestRequestAndCountsThePendingOnes() throws {
@@ -81,6 +81,21 @@ import Testing
         #expect(try #require(DockedPermission([request(long)])).announcement.count < 260)
     }
 
+    @Test func theCardShowsSeparateArgumentsBeforeOfferingPersistentApproval() throws {
+        var pending = request(.init(toolCallId: "run", title: "Shell", kind: .execute))
+        pending.toolCall.rawInput = ["command": "git", "args": "push --force"]
+        let card = try #require(DockedPermission([pending]))
+        #expect(card.options == options)
+        #expect(card.command == #"{"args":"push --force","command":"git"}"#)
+        #expect(PermissionChoice.choices(for: pending) == [.open, .option(options[2])])
+
+        pending.toolCall.rawInput = ["command": ["git", "push"], "arguments": ["--force"]]
+        let updated = try #require(DockedPermission([pending]))
+        #expect(updated.identity != card.identity)
+        #expect(updated.command == #"{"arguments":["--force"],"command":["git","push"]}"#)
+        #expect(PermissionChoice.choices(for: pending) == [.open, .option(options[2])])
+    }
+
     /// A command that arrives or changes while the card is shown gives the card a new identity, which restarts arming.
     @Test func aChangedCommandRestartsArming() throws {
         var pending = request(.init(toolCallId: "run", title: "Bash", kind: .execute))
@@ -91,6 +106,29 @@ import Testing
         #expect(filled.identity != titled.identity)
         let same = try #require(DockedPermission([pending]))
         #expect(same.identity == filled.identity)
+    }
+
+    @Test func aDifferentTargetOrKindRearmsAndAnnouncesTheNewOperation() throws {
+        var pending = request(.init(toolCallId: "op", title: "Work", kind: .read, locations: [.init(path: "a")]))
+        let initial = try #require(DockedPermission([pending]))
+        pending.toolCall.locations = [.init(path: "b")]
+        let moved = try #require(DockedPermission([pending]))
+        #expect(initial.identity != moved.identity)
+        #expect(initial.announcement != moved.announcement && moved.announcement.contains(" · b"))
+        pending.toolCall.kind = .edit
+        let edit = try #require(DockedPermission([pending]))
+        #expect(moved.identity != edit.identity)
+        #expect(edit.announcement == "Permission request: Edit · b")
+    }
+
+    @Test func changingOnlyTheDiffRestartsArming() throws {
+        var pending = request(.init(toolCallId: "edit", title: "Update notes", kind: .edit))
+        pending.toolCall.content = [.diff(.init(path: "notes.md", oldText: "a", newText: "b"))]
+        let first = try #require(DockedPermission([pending]))
+        pending.toolCall.content = [.diff(.init(path: "notes.md", oldText: "a", newText: "c"))]
+        let second = try #require(DockedPermission([pending]))
+        #expect(first.operation == second.operation)
+        #expect(first.identity != second.identity)
     }
 
     /// The card shows a long command whole and scrolls beyond about six lines, so it grows with the command only up to
@@ -185,6 +223,10 @@ import Testing
 
         let shown = ContinuousClock.now
         let arming = PermissionArming(shownAt: shown)
+        var stale = pending[0]
+        stale.toolCall.content = [.diff(.init(path: "a", oldText: "a", newText: "b"))]
+        let previous = try #require(DockedPermission([stale]))
+        #expect(!previous.answer(option: 0, in: controller, arming: arming, at: arming.armedAt))
         #expect(!docked.answer(option: 0, in: controller, arming: arming, at: shown.advanced(by: .milliseconds(399))))
         #expect(controller.pendingPermissions == pending)
         #expect(!docked.answer(option: 5, in: controller, arming: arming, at: arming.armedAt))

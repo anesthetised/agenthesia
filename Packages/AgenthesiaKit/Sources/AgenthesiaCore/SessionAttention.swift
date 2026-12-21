@@ -1,12 +1,11 @@
-import ACP
 public import Foundation
 import Observation
 
 /// Something that needs the user while the session is not in front of them (ADR-0026, ADR-0030).
 public struct AttentionNotice: Equatable, Sendable, Identifiable {
     public enum Kind: Equatable, Sendable {
-        /// `canDecide` when the agent offered both `allow_once` and `reject_once`.
-        case permission(requestID: UUID, canDecide: Bool)
+        /// A banner can reject only the operation it was posted for.
+        case permission(requestID: UUID, rejectOperationID: UUID?)
         case input(requestID: UUID)
         /// The agent waits for the user to sign in (ADR-0033).
         case signIn
@@ -21,12 +20,6 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
     public let title: String
     public let body: String
 
-    /// Allow once and Reject appear on a notification only when the agent offered both.
-    static func canDecide(_ options: [ACP.PermissionOption]) -> Bool {
-        let kinds = Set(options.map(\.kind))
-        return kinds.contains(.allowOnce) && kinds.contains(.rejectOnce)
-    }
-
     /// The notices for sessions that are not shown in the key window of the active app. A session that
     /// failed before it had a controller still has a failure to report.
     @MainActor static func derive(_ owners: [LiveSession], shown: Set<UUID>) -> [AttentionNotice] {
@@ -39,12 +32,17 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
             let title =
                 owner.controller?.session.title ?? owner.resuming?.title ?? controller?.title ?? "New Session"
             var notices = (controller?.pendingPermissions ?? []).map { request in
-                AttentionNotice(
+                // A repost after leaving the session must not label a new operation with its old title.
+                let name = request.toolTitle == request.callTitle ? request.toolTitle : nil
+                return AttentionNotice(
                     id: "permission.\(request.id)",
                     sessionID: session,
-                    kind: .permission(requestID: request.id, canDecide: canDecide(request.options)),
+                    kind: .permission(
+                        requestID: request.id,
+                        rejectOperationID: request.rejectOnce == nil ? nil : request.operationID
+                    ),
                     title: title,
-                    body: request.toolTitle.map { "Permission needed: \($0)" } ?? "Permission needed"
+                    body: name.map { "Permission needed: \($0)" } ?? "Permission needed"
                 )
             }
             notices += (controller?.pendingInputs ?? []).map {
@@ -141,11 +139,11 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
         track()
     }
 
-    /// Answers a permission request from a notification action. Stale requests are ignored.
-    @discardableResult public func decide(requestID: UUID, in sessionID: UUID, allow: Bool) -> Bool {
+    /// Rejects a single request from its notification. Stale requests are ignored.
+    @discardableResult public func reject(requestID: UUID, operationID: UUID, in sessionID: UUID) -> Bool {
         guard let controller = sessions.owner(of: sessionID)?.controller,
-            let option = controller.pendingPermissions.first(where: { $0.id == requestID })?
-                .options.first(where: { $0.kind == (allow ? .allowOnce : .rejectOnce) })
+            let request = controller.pendingPermissions.first(where: { $0.id == requestID }),
+            request.operationID == operationID, let option = request.rejectOnce
         else { return false }
         return controller.answerPermission(requestID, with: option.optionId)
     }

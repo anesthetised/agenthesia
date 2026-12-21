@@ -27,14 +27,22 @@ import UserNotifications
         }
     }
 
-    @Test func permissionNoticesCarryButtonsOnlyWhenTheyCanDecide() {
+    @Test func permissionNoticesOfferOnlyAnAvailableOneTimeRejection() {
         let request = UUID()
-        let decidable = notice(.permission(requestID: request, canDecide: true))
-        let payload = Payload(decidable)
+        let operation = UUID()
+        let rejectable = notice(.permission(requestID: request, rejectOperationID: operation))
+        let payload = Payload(rejectable)
         #expect(payload.category == Payload.decisionCategory)
-        #expect(payload.userInfo == ["session": decidable.sessionID.uuidString, "request": request.uuidString])
+        #expect(
+            payload.userInfo == [
+                "session": rejectable.sessionID.uuidString, "request": request.uuidString,
+                "operation": operation.uuidString,
+            ]
+        )
         #expect(payload.sound && payload.title == "Title" && payload.body == "Body")
-        #expect(Payload(notice(.permission(requestID: request, canDecide: false))).category == nil)
+        let openOnly = Payload(notice(.permission(requestID: request, rejectOperationID: nil)))
+        #expect(openOnly.category == nil && openOnly.userInfo["operation"] == nil)
+        #expect(Payload.route(action: Payload.reject, userInfo: openOnly.userInfo) == nil)
     }
 
     @Test func otherNoticesHaveNoButtonsAndOnlyAFinishedTurnIsSilent() {
@@ -47,25 +55,28 @@ import UserNotifications
         #expect(finished.category == nil && !finished.sound)
     }
 
-    @Test func tapsOpenTheSessionAndButtonsAnswerTheirRequest() {
+    @Test func tapsOpenAndOnlyTheRejectActionAnswersARequest() {
         let session = UUID()
         let request = UUID()
-        let info = ["session": session.uuidString, "request": request.uuidString]
+        let operation = UUID()
+        var info = ["session": session.uuidString, "request": request.uuidString]
+        #expect(Payload.route(action: Payload.reject, userInfo: info) == nil)
+        info["operation"] = "invalid"
+        #expect(Payload.route(action: Payload.reject, userInfo: info) == nil)
+        info["operation"] = operation.uuidString
         #expect(
             Payload.route(action: UNNotificationDefaultActionIdentifier, userInfo: info)
                 == .open(sessionID: session)
         )
-        #expect(
-            Payload.route(action: Payload.allow, userInfo: info)
-                == .decide(sessionID: session, requestID: request, allow: true)
-        )
+        // A button from an older build cannot approve anything.
+        #expect(Payload.route(action: "agenthesia.allow", userInfo: info) == nil)
         #expect(
             Payload.route(action: Payload.reject, userInfo: info)
-                == .decide(sessionID: session, requestID: request, allow: false)
+                == .reject(sessionID: session, requestID: request, operationID: operation)
         )
         #expect(Payload.route(action: UNNotificationDismissActionIdentifier, userInfo: info) == nil)
         #expect(Payload.route(action: "other", userInfo: info) == nil)
-        #expect(Payload.route(action: Payload.allow, userInfo: ["session": session.uuidString]) == nil)
+        #expect(Payload.route(action: Payload.reject, userInfo: ["session": session.uuidString]) == nil)
         #expect(Payload.route(action: UNNotificationDefaultActionIdentifier, userInfo: [:]) == nil)
         #expect(Payload.route(action: UNNotificationDefaultActionIdentifier, userInfo: ["session": "x"]) == nil)
     }

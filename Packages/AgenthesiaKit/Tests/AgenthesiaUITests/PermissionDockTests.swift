@@ -18,7 +18,7 @@ import Testing
     ]
 
     private func request(_ call: ACP.ToolCall) -> SessionController.PendingPermission {
-        .init(id: UUID(), options: options, toolTitle: call.title, callTitle: call.title, toolCall: call)
+        .init(id: UUID(), options: options, toolTitle: call.title, toolCall: call)
     }
 
     @Test func theCardShowsTheOldestRequestAndCountsThePendingOnes() throws {

@@ -108,6 +108,11 @@ import Testing
         entry.reject()
         #expect(controller.pendingPermissions.first == pending)
 
+        let restored = try await updateCommand(["command": "git status"])
+        #expect(restored.text == entry.text)
+        entry.reject()
+        #expect(controller.pendingPermissions.first == restored.request)
+
         let malformed = try await updateCommand(["command": "git", "args": ["push", 1, "--force"]])
         #expect(malformed.text.hasSuffix(#" · Allow? {"args":["push",1,"--force"],"command":"git"}"#))
         malformed.reject()
@@ -119,7 +124,8 @@ import Testing
         await manager.closeAll()
     }
 
-    @Test func anEntryAnswersTheRequestItListedNotTheOneThatIsFirstNow() async throws {
+    @Test(arguments: [false, true])
+    func anEntryAnswersTheRequestItListedNotTheOneThatIsFirstNow(ambiguous: Bool) async throws {
         let (directory, manager, agent) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         let owner = manager.start(directory: directory, agent: agent)
@@ -137,7 +143,9 @@ import Testing
         await eventually { controller.pendingPermissions.count == 1 }
         let firstID = try #require(controller.pendingPermissions.first?.id)
         let secondCall = ACP.ToolCallUpdate(toolCallId: "second", title: "swift test", kind: .execute)
-        let second = Task { await controller.requestPermission(for: secondCall, options: options, in: agentID) }
+        var choices = options
+        if ambiguous { choices.append(.init(optionId: "skip", name: "Skip", kind: .rejectOnce)) }
+        let second = Task { await controller.requestPermission(for: secondCall, options: choices, in: agentID) }
         await eventually { controller.pendingPermissions.count == 2 }
 
         // The menu lists the first request; it is answered elsewhere while the menu is open.
@@ -151,6 +159,15 @@ import Testing
         // The click on the gone request does nothing: the second one is still pending.
         entry.reject()
         #expect(controller.pendingPermissions.map(\.id) == [remaining.id])
+
+        let refreshed = try #require(SessionMenu(owners: manager.owners).needsYou.first)
+        if ambiguous {
+            #expect(refreshed.request?.rejectOnce == nil)
+            refreshed.reject()
+            #expect(controller.pendingPermissions.first == remaining)
+        } else {
+            #expect(refreshed.request?.rejectOnce == options[1])
+        }
 
         await owner.stop()
         _ = await second.value

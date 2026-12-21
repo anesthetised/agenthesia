@@ -66,7 +66,8 @@ CI builds with Xcode 27.2 on the `xcode-27` image only, and the app requires mac
 Only complete explicit commands without a diff offer one-time approval on Overview. The session keeps all choices.
 Swift Testing covers pending updates, replay, Copy, options, arming, ambiguous arguments and a changed
 command in the menu model. Tests also cover repeated option kinds and IDs, a changed sidebar title,
-and a notification received after the command changes and then changes back. A separate MockAgent build in both appearances showed the original command and
+a stale menu action after the command changes back and a new banner after the title changes.
+A separate MockAgent build in both appearances showed the original command and
 string arguments in the session. Overview offered only Open and Reject Once. The native menu, system
 notification delivery and VoiceOver remain manual checks.
 

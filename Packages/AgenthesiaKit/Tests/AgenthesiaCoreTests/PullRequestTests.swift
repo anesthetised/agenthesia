@@ -58,6 +58,110 @@ import Workspace
         (try? String(contentsOf: fixture.directory.appending(path: "gh.log"), encoding: .utf8)) ?? ""
     }
 
+    func nestedSession(_ fixture: Fixture) async throws -> SessionRecord {
+        let package = fixture.repo.appending(path: "Package")
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        try "initial".write(to: package.appending(path: "source"), atomically: true, encoding: .utf8)
+        try await helpers.git(["add", "."], in: fixture.repo)
+        try await helpers.git(["commit", "-qm", "Package"], in: fixture.repo)
+        try await helpers.git(["push", "-q", "origin", "main"], in: fixture.repo)
+        let (owner, session) = try await helpers.start(fixture, in: package)
+        await fixture.manager.end(owner)
+        return session
+    }
+
+    @Test func nestedCreateReviewsOutgoingHistoryAndPushOnlyReviewsLaterWork() async throws {
+        let (fixture, remote) = try await fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let manager = fixture.manager
+        let session = try await nestedSession(fixture)
+        let root = URL(filePath: session.workingDirectory).deletingLastPathComponent()
+        let target = try #require(await manager.pullRequestTarget(session))
+
+        // A reverted file is still in the outgoing history, but a PR with no net change is empty.
+        try write("temporary", to: "../temporary", in: session)
+        try await helpers.git(["add", "."], in: root)
+        try await helpers.git(["commit", "-qm", "Temporary"], in: root)
+        try await helpers.git(["revert", "--no-edit", "HEAD"], in: root)
+        await #expect(throws: (any Error).self) { try await manager.publishCheck(session, to: target) }
+        try await helpers.git(["mv", "file.txt", "renamed.txt"], in: root)
+        try await helpers.git(["commit", "-qm", "Rename"], in: root)
+        let create = try await manager.publishCheck(session, to: target)
+        #expect(create.subdirectory == "Package")
+        #expect(create.outsidePaths == ["file.txt", "renamed.txt", "temporary"])
+        await #expect(throws: SessionManager.PullRequestError.self) {
+            try await manager.openPullRequest(session, to: target, title: "Rename", body: "")
+        }
+        #expect(try await helpers.branches(remote) == ["main"])
+        #expect(!ghLog(fixture).contains("pr\ncreate"))
+        try await manager.openPullRequest(session, to: target, title: "Rename", body: "", confirmed: create)
+        let published = try await helpers.git(["rev-parse", target.branch], in: remote)
+
+        try write("inside", to: "source", in: session)
+        let inside = try await manager.publishCheck(session)
+        #expect(inside.outsidePaths.isEmpty)
+        try write("late", to: "../late", in: session)
+        await #expect(throws: SessionManager.PullRequestError.self) { try await manager.push(session) }
+        await #expect(throws: SessionManager.PullRequestError.self) {
+            try await manager.push(session, confirmed: inside)
+        }
+        #expect(try await helpers.git(["rev-parse", "HEAD"], in: root) == published)
+        let push = try await manager.publishCheck(session)
+        #expect(push.outsidePaths == ["late"])
+        // A new path appears after the initial check but before git add -A.
+        await #expect(throws: SessionManager.PullRequestError.self) {
+            try await manager.push(session, confirmed: push) { step in
+                if step == .committing { try? write("new", to: "../during-stage", in: session) }
+            }
+        }
+        #expect(try await helpers.git(["rev-parse", target.branch], in: remote) == published)
+        let retry = try await manager.publishCheck(session)
+        #expect(retry.outsidePaths == ["during-stage", "late"])
+        try await manager.push(session, confirmed: retry)
+        #expect(
+            try await helpers.git(["rev-parse", target.branch], in: remote)
+                == helpers.git(["rev-parse", "HEAD"], in: root)
+        )
+        #expect(!(await manager.hasUnpushedWork(session)))
+
+        // Even with the same path list, the prior confirmation cannot authorize a different destination.
+        try write("another change", to: "source", in: session)
+        let previous = try await manager.publishCheck(session)
+        let before = try await helpers.git(["rev-parse", target.branch], in: remote)
+        try await helpers.git(["push", "-q", "-u", "origin", "\(target.branch):refs/heads/alternate"], in: root)
+        await #expect(throws: SessionManager.PullRequestError.self) {
+            try await manager.push(session, confirmed: previous)
+        }
+        let redirected = try await manager.publishCheck(session)
+        #expect(redirected.outsidePaths == previous.outsidePaths)
+        try await manager.push(session, confirmed: redirected)
+        #expect(try await helpers.git(["rev-parse", target.branch], in: remote) == before)
+        #expect(
+            try await helpers.git(["rev-parse", "alternate"], in: remote)
+                == helpers.git(["rev-parse", "HEAD"], in: root)
+        )
+    }
+
+    @Test func nestedCreateRechecksTheStagedResultBeforePublishing() async throws {
+        let (fixture, remote) = try await fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let manager = fixture.manager
+        let session = try await nestedSession(fixture)
+        let target = try #require(await manager.pullRequestTarget(session))
+        try write("inside", to: "source", in: session)
+        let check = try await manager.publishCheck(session, to: target)
+        #expect(check.outsidePaths.isEmpty)
+        await #expect(throws: SessionManager.PullRequestError.self) {
+            try await manager.openPullRequest(session, to: target, title: "A", body: "", confirmed: check) { step in
+                if step == .committing { try? write("late", to: "../outside", in: session) }
+            }
+        }
+        #expect(try await helpers.branches(remote) == ["main"])
+        #expect(!ghLog(fixture).contains("pr\ncreate"))
+        #expect(try await manager.publishCheck(session, to: target).outsidePaths == ["outside"])
+        #expect(manager.pushingIDs.isEmpty)
+    }
+
     @Test func opensThePullRequestRecordsItAndKeepsTheSession() async throws {
         let (fixture, remote) = try await fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }

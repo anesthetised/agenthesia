@@ -19,11 +19,7 @@ struct DockedPermission: Equatable {
     var id: UUID { request.id }
     /// The pending call follows operation fields only. Changing a target, kind, command or diff restarts
     /// arming and announces the new operation even when the request ID stays the same.
-    struct Identity: Hashable {
-        let id: UUID
-        let operation: ACP.ToolCall
-    }
-    var identity: Identity { Identity(id: id, operation: request.toolCall) }
+    var identity: UUID { request.operationID }
     var options: [ACP.PermissionOption] { request.options }
     /// `1 of 3` while several requests are pending; there is no navigation between them.
     var counter: String? { count > 1 ? "1 of \(count)" : nil }

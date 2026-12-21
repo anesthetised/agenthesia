@@ -4,8 +4,8 @@ import Observation
 /// Something that needs the user while the session is not in front of them (ADR-0026, ADR-0030).
 public struct AttentionNotice: Equatable, Sendable, Identifiable {
     public enum Kind: Equatable, Sendable {
-        /// The banner can reject a single request when the agent offers that option.
-        case permission(requestID: UUID, canReject: Bool)
+        /// A banner can reject only the operation it was posted for.
+        case permission(requestID: UUID, rejectOperationID: UUID?)
         case input(requestID: UUID)
         /// The agent waits for the user to sign in (ADR-0033).
         case signIn
@@ -35,7 +35,10 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
                 AttentionNotice(
                     id: "permission.\(request.id)",
                     sessionID: session,
-                    kind: .permission(requestID: request.id, canReject: request.rejectOnce != nil),
+                    kind: .permission(
+                        requestID: request.id,
+                        rejectOperationID: request.rejectOnce == nil ? nil : request.operationID
+                    ),
                     title: title,
                     body: request.toolTitle.map { "Permission needed: \($0)" } ?? "Permission needed"
                 )
@@ -140,9 +143,10 @@ extension SessionManager {
     }
 
     /// Rejects a single request from its notification. Stale requests are ignored.
-    @discardableResult public func reject(requestID: UUID, in sessionID: UUID) -> Bool {
+    @discardableResult public func reject(requestID: UUID, operationID: UUID, in sessionID: UUID) -> Bool {
         guard let controller = sessions.owner(of: sessionID)?.controller,
-            let option = controller.pendingPermissions.first(where: { $0.id == requestID })?.rejectOnce
+            let request = controller.pendingPermissions.first(where: { $0.id == requestID }),
+            request.operationID == operationID, let option = request.rejectOnce
         else { return false }
         return controller.answerPermission(requestID, with: option.optionId)
     }

@@ -95,6 +95,14 @@ import os
     var merge: MergeRequest?
     /// The Open Pull Request sheet (ADR-0045).
     var pullRequestDraft: PullRequestDraft?
+    /// Only pushes that would publish paths outside the session folder need a separate confirmation.
+    struct PendingPush: Identifiable {
+        let id = UUID()
+        let session: SessionRecord
+        let number: Int
+        let check: SessionManager.PublishCheck
+    }
+    var pendingPush: PendingPush?
     /// Where the displayed session's pull request would go; nil hides Open Pull Request… (ADR-0045).
     var pullRequestTarget: (sessionID: UUID, target: SessionManager.PullRequestTarget)?
     /// The session whose worktree has work its pushed branch lacks; Push shows beside its pull request.
@@ -196,6 +204,9 @@ import os
 
     /// Why the displayed session cannot take a prompt, which disables Ask agent; nil while its composer is shown.
     var promptUnavailableReason: String? {
+        if displayed?.pendingInputs.isEmpty == false {
+            return "Answer or skip the agent’s question before quoting changes"
+        }
         if let session = displayed,
             let card = ContinueCard.State(
                 status: session.status,
@@ -432,6 +443,23 @@ import os
         draft.keepEditAsDraft(sent ? .sent : .removed)
         store(draft, for: id)
     }
+    /// Continue can fail before the replacement controller exists. The edit still belongs to the selected session.
+    var disconnectedSessionID: UUID? {
+        guard !closed, !showingSetup, !isLoadingHistory, !inDraft else { return nil }
+        if let displayed {
+            return [.failed, .closed, .readOnly].contains(displayed.status) ? displayed.session.id : nil
+        }
+        guard let owner, case .ended = owner.state else { return nil }
+        return owner.resuming?.id
+    }
+
+    func cancelQueueEdit(_ edit: ComposerDraft, in id: UUID) {
+        guard disconnectedSessionID == id, edit.hasUnsavedQueueEdit, composerDrafts[id] == edit else { return }
+        var draft = edit
+        draft.finishEditing()
+        store(draft, for: id)
+    }
+
     /// Return while editing: writes the new text of the queued message `draft` edits in `session`'s composer.
     func saveQueueEdit(_ draft: ComposerDraft, in session: SessionController) async {
         guard let entry = draft.editingQueueID, let original = draft.originalQueueText else { return }
@@ -690,6 +718,12 @@ import os
                 case .merged: "This session was merged."
                 case .discarded: "This session was discarded."
                 case .worktree(let summary): PendingDiscard.removalMessage(summary, deletingSession: true)
+                case .branch(let name, let commits):
+                    if let commits {
+                        "The session branch \(name) with \(PendingDiscard.count(commits, "commit")) will be deleted."
+                    } else {
+                        "The session branch \(name) will be deleted. Git could not count its commits."
+                    }
                 case .folder(let name, let files):
                     "Its folder “\(name)” with \(PendingDiscard.count(files, "file")) will be moved to the Trash."
                 case .failedToStart: "This session failed to start."
@@ -719,7 +753,9 @@ import os
     func confirmDelete(_ pending: PendingDelete) async {
         pendingDelete = nil
         guard canFinishSession(pending.session.id) else { return }
-        do { try await sessions.delete(pending.session) } catch { showAlert("Cannot Delete the Session", error) }
+        do {
+            try await sessions.delete(pending.session, confirmed: pending.summary)
+        } catch { showAlert("Cannot Delete the Session", error) }
         await refresh()
     }
 
@@ -1014,16 +1050,29 @@ import os
     }
 
     /// Opens the pull request sheet for the displayed session, titled like the session.
-    func requestPullRequest() {
-        guard canOpenPullRequest, let displayed, let target = displayedPullRequestTarget else { return }
+    func requestPullRequest() async {
+        guard canOpenPullRequest, pullRequestDraft == nil, let displayed, let target = displayedPullRequestTarget else {
+            return
+        }
         let title = displayed.session.title ?? displayed.transcript.mergeMessage
-        pullRequestDraft = PullRequestDraft(session: displayed.session, target: target, title: title)
+        let draft = PullRequestDraft(session: displayed.session, target: target, title: title)
+        pullRequestDraft = draft
+        await checkPullRequest(draft)
+    }
+
+    private func checkPullRequest(_ draft: PullRequestDraft) async {
+        draft.check = nil
+        do {
+            draft.check = try await sessions.publishCheck(draft.session, to: draft.target)
+        } catch {
+            draft.failure = error.localizedDescription
+        }
     }
 
     /// Runs Create; a failure stays in the sheet with its step. Once `gh` opened the pull request the sheet closes,
     /// and a failure to record it is an alert, because creating it again would open a second one.
     func confirmPullRequest(_ draft: PullRequestDraft) async {
-        guard draft.canCreate else { return }
+        guard pullRequestDraft === draft, draft.canCreate, let check = draft.check else { return }
         draft.isRunning = true
         draft.failure = nil
         draft.step = nil
@@ -1031,12 +1080,22 @@ import os
         let id = draft.session.id
         let shown = displayed?.session.id == id || owner?.sessionID == id
         do {
-            try await sessions.openPullRequest(draft.session, to: draft.target, title: draft.title, body: draft.body) {
+            try await sessions.openPullRequest(
+                draft.session,
+                to: draft.target,
+                title: draft.title,
+                body: draft.body,
+                confirmed: check
+            ) {
                 draft.step = $0
             }
         } catch let error as SessionManager.PullRequestError {
             guard case .notRecorded = error.failure else {
                 draft.failure = error.localizedDescription
+                if error.failure == .outsidePathsChanged {
+                    draft.step = nil
+                    await checkPullRequest(draft)
+                }
                 return
             }
             if pullRequestDraft === draft { pullRequestDraft = nil }
@@ -1053,11 +1112,29 @@ import os
     }
 
     /// Push beside the pull request: the session's new work goes to the same pull request.
-    func pushPullRequestBranch() async {
-        guard showsPush, let session = displayed?.session else { return }
+    func pushPullRequestBranch(confirming pending: PendingPush? = nil) async {
+        guard !isPushing, pendingPush?.id == pending?.id else { return }
+        pendingPush = nil
+        guard showsPush, let session = displayed?.session, let number = displayedPullRequest?.number else { return }
         isPushing = true
         defer { isPushing = false }
-        do { try await sessions.push(session) } catch { showAlert("Cannot Push", error) }
+        do {
+            let check: SessionManager.PublishCheck
+            if let pending {
+                guard pending.session.id == session.id, pending.number == number else { return }
+                check = pending.check
+            } else {
+                check = try await sessions.publishCheck(session)
+                guard showsPush, displayed?.session.id == session.id, displayedPullRequest?.number == number else {
+                    return
+                }
+                if !check.outsidePaths.isEmpty {
+                    pendingPush = PendingPush(session: session, number: number, check: check)
+                    return
+                }
+            }
+            try await sessions.push(session, confirmed: check)
+        } catch { showAlert("Cannot Push", error) }
         await refreshPullRequest()
     }
 
@@ -1191,7 +1268,7 @@ import os
         return catalog?.defaultChoice
     }
     /// No agent is installed or listed and no custom command is picked: the draft asks to add one instead of a message.
-    var draftNeedsAgent: Bool { selectedAgent == nil && catalog?.choices.isEmpty == true }
+    var draftNeedsAgent: Bool { abandonedStart == nil && selectedAgent == nil && catalog?.choices.isEmpty == true }
     /// The cached mode, model and effort options of the selected agent, which the draft shows as pills (ADR-0040).
     var draftPills: [ACP.ConfigOption] { selectedAgent.flatMap { catalog?.configHints[$0] } ?? [] }
     /// The value a pill shows and Send applies: the one picked in this draft, if the agent offered it, else the cached
@@ -1359,6 +1436,7 @@ import os
         closed = true; selection = UUID(); files.close(); review = nil; showingReview = false; merge = nil
         pullRequestDraft = nil
         sessions.setShown(nil, in: self)
+        pendingPush = nil
         watch(nil)
         settleQueueEdit()
     }

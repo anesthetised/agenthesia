@@ -11,6 +11,15 @@ struct PullRequestSheet: View {
             Text("Open Pull Request").font(.headline)
             Text("\(draft.target.branch) into \(draft.target.base) on \(draft.target.remote)")
                 .foregroundStyle(.secondary).textSelection(.enabled)
+            if let check = draft.check {
+                OutsideChanges(folder: check.subdirectory, paths: check.outsidePaths)
+                if !check.outsidePaths.isEmpty {
+                    Toggle("Include these files in the push", isOn: $draft.confirmedOutsidePaths)
+                        .disabled(draft.isRunning)
+                }
+            } else if draft.failure == nil {
+                ProgressView("Checking changes…").controlSize(.small)
+            }
             TextField("Title", text: $draft.title).disabled(draft.isRunning)
             Text("Description").font(.subheadline)
             // Return adds a line here, as in the merge sheet's message.

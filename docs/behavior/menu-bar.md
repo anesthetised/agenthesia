@@ -16,7 +16,7 @@ system; the app has no setting for it.
 
 - **Needs You** shows the title and reason. A permission request previews the current command,
   including separate arguments, and follows updates even when the agent leaves the title unchanged.
-  If the oldest request offers one-time rejection, its submenu has **Open** and **Reject once**.
+  If the oldest request offers a single one-time rejection with a unique ID, its submenu has **Open** and **Reject once**.
   Other entries open the session.
 - **Working** — one item per session on the sidebar's Working shelf (in a turn), `title · step`, where the step is
   the plan entry in progress, or else `title · Working 1m 12s`, the sidebar's shelf time, so the menu agrees with the
@@ -40,6 +40,7 @@ system; the app has no setting for it.
 
 ## Changes
 
+- 2026-12-21, #444. Hide ambiguous rejection actions.
 - 2026-12-21, #444. Follow updates to the pending command and its arguments in Needs You.
 - 2026-12-19, #376. Move unseen results out of Needs You and count only blocking and failed sessions.
 - 2026-12-19, #444. Show the pending command and offer only Open or one-time rejection.

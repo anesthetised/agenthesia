@@ -30,6 +30,7 @@ a request or ask the agent about selected lines ([ADR-0041](../adr/0041-review-p
 - Below the list, the selected file has a read-only unified diff with old and new line numbers and changed words
   highlighted. A file with no textual difference reads `No text changes`. A file that cannot be read as text,
   including one over 2 MiB on either side, shows `Cannot Preview Changes` and the reason.
+- The heading names the visible diff until the replacement renders, even when the list selection has moved.
 - Streaming and a refresh that finds the same text leave selection and scrolling alone. A new diff keeps the
   top line where possible. With text selected, the old diff stays under `File changed · Show latest` while the
   list updates. This also works if the selected file drops out and other changes remain. `Show latest` or clearing
@@ -57,7 +58,7 @@ a request or ask the agent about selected lines ([ADR-0041](../adr/0041-review-p
 
 - Select text in the diff and use `Ask Agent` in the footer, first in the diff's context menu or in the Session
   menu (⌥⌘A). Without a selection or when the session cannot take a prompt, as in saved history, the command is
-  disabled and its help explains why.
+  disabled and its help explains why. While an agent question is open, answer it or choose Skip first.
 - The quote includes whole lines, omitting hunk headers. Selecting only headers inserts nothing. A relative path
   and new-file line ranges (`Sources/App.swift:42-44, 60`) precede a fenced diff. A deletion on its own uses
   the position it left, for example `42 (removed)`. A quote from a held diff ends with
@@ -67,6 +68,7 @@ a request or ask the agent about selected lines ([ADR-0041](../adr/0041-review-p
 
 ## Changes
 
+- 2026-12-21, #446. Match the heading to the visible diff and disable Ask Agent during a question.
 - 2026-12-21, #446: after a preview error, ⌥⌘V waits for the next preview. An error cannot mark a replacement
   file, and refresh preserves marks made while checking files.
 

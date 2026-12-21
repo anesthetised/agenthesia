@@ -30,6 +30,8 @@ import Testing
 
     @Test func namesTheStepsAndNeedsATitle() {
         let draft = draft()
+        #expect(!draft.canCreate)
+        draft.check = .init(subdirectory: nil, outsidePaths: [])
         #expect(draft.canCreate)
         #expect(draft.label(of: .committing) == "Commit uncommitted changes")
         #expect(draft.label(of: .pushing) == "Push fix-login to origin")
@@ -43,6 +45,8 @@ import Testing
 
     @Test func fitsItsWidthWhileRunningAndWithALongFailure() {
         let draft = draft()
+        #expect(host(draft).width <= 480)
+        draft.check = .init(subdirectory: "Packages/A", outsidePaths: ["file", String(repeating: "wide", count: 60)])
         #expect(host(draft).width <= 480)
         draft.isRunning = true
         draft.step = .pushing

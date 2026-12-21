@@ -47,7 +47,7 @@ struct SessionReviewPane: View {
                         .help(model.mergeHelp ?? "")
                 }
                 if model.showsOpenPullRequest {
-                    Button("Open Pull Request…", action: model.requestPullRequest)
+                    Button("Open Pull Request…") { Task { await model.requestPullRequest() } }
                         .disabled(!model.canOpenPullRequest)
                 }
                 Spacer()

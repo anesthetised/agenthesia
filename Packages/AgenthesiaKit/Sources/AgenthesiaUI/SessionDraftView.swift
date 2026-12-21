@@ -15,7 +15,7 @@ struct SessionDraftView: View {
     @State private var catalogLoaded = false
 
     /// Shown once the catalog has loaded, so the editor does not flicker away while installations are read.
-    private var needsAgent: Bool { catalogLoaded && model.draftNeedsAgent && model.abandonedStart == nil }
+    private var needsAgent: Bool { catalogLoaded && model.draftNeedsAgent }
 
     /// The pills' tooltip and accessibility note: what they show is a cached hint, not a session's confirmed value.
     static let hintNote = "Last used with this agent; confirmed when the session starts"

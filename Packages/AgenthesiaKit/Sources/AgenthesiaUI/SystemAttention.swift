@@ -11,7 +11,7 @@ import UserNotifications
 
         enum Route: Equatable {
             case open(sessionID: UUID)
-            case reject(sessionID: UUID, requestID: UUID)
+            case reject(sessionID: UUID, requestID: UUID, operationID: UUID)
         }
 
         let title: String
@@ -25,9 +25,10 @@ import UserNotifications
             body = notice.body
             var info = ["session": notice.sessionID.uuidString]
             switch notice.kind {
-            case .permission(let requestID, let canReject):
+            case .permission(let requestID, let rejectOperationID):
                 info["request"] = requestID.uuidString
-                category = canReject ? Self.decisionCategory : nil
+                info["operation"] = rejectOperationID?.uuidString
+                category = rejectOperationID == nil ? nil : Self.decisionCategory
                 sound = true
             case .input(let requestID):
                 info["request"] = requestID.uuidString
@@ -50,8 +51,10 @@ import UserNotifications
             case UNNotificationDefaultActionIdentifier:
                 return .open(sessionID: session)
             case reject:
-                guard let request = userInfo["request"].flatMap(UUID.init(uuidString:)) else { return nil }
-                return .reject(sessionID: session, requestID: request)
+                guard let request = userInfo["request"].flatMap(UUID.init(uuidString:)),
+                    let operation = userInfo["operation"].flatMap(UUID.init(uuidString:))
+                else { return nil }
+                return .reject(sessionID: session, requestID: request, operationID: operation)
             default:
                 return nil
             }
@@ -123,8 +126,8 @@ import UserNotifications
         switch Payload.route(action: action, userInfo: userInfo) {
         case .open(let sessionID):
             if let url = WindowTarget.session(sessionID).url { open(url) }
-        case .reject(let sessionID, let requestID):
-            attention?.reject(requestID: requestID, in: sessionID)
+        case .reject(let sessionID, let requestID, let operationID):
+            attention?.reject(requestID: requestID, operationID: operationID, in: sessionID)
         case nil:
             break
         }

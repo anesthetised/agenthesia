@@ -18,10 +18,14 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         public let options: [ACP.PermissionOption]
         /// What the agent wants to do, as named when it asked.
         public let toolTitle: String?
-        /// ``toolTitle``, or else the title the agent reported when it announced the call; the sidebar's reason.
-        public let callTitle: String?
+        /// The sidebar follows the latest title, even when the request named the call only by ID.
+        public var callTitle: String? { toolCall.title.isEmpty ? nil : toolCall.title }
+        /// A stale action stays stale even if the agent later restores the original command.
+        package private(set) var operationID = UUID()
         /// The operation as recorded so far, including updates that arrive while the session is in the background.
-        public internal(set) var toolCall: ACP.ToolCall
+        public internal(set) var toolCall: ACP.ToolCall {
+            didSet { operationID = UUID() }
+        }
     }
 
     /// A committed form awaiting an answer, oldest first. Draft values belong to the view.
@@ -1275,15 +1279,8 @@ public final class SessionController: ACP.AgentConnectionDelegate {
             let reported =
                 reduced.permissionCall(id)
                 ?? .init(toolCallId: toolCall.toolCallId, title: toolCall.title ?? "")
-            let callTitle = toolCall.title ?? (reported.title.isEmpty ? nil : reported.title)
             pendingPermissions.append(
-                PendingPermission(
-                    id: id,
-                    options: options,
-                    toolTitle: toolCall.title,
-                    callTitle: callTitle,
-                    toolCall: reported
-                )
+                PendingPermission(id: id, options: options, toolTitle: toolCall.title, toolCall: reported)
             )
             publishTranscript()
             await withTaskCancellationHandler {

@@ -50,8 +50,10 @@ ongoing work and results, with one-time answers for complete commands
 - Only a complete command from `rawInput.command` without a diff can offer **Allow Once**. The card keeps
   one-time choices in the agent's order and wraps the whole command, even in a narrow column. A command over
   four estimated lines (one line per 50 characters) gets a preview of up to four lines instead.
-- A preview, title, description, edit or request with no one-time grant offers **Open** and, if the agent
-  provides it, **Reject Once**. Open the session to see the diff or choose a persistent option.
+- A preview, title, description, edit or request without a single clear one-time grant offers **Open**.
+  The same applies to multiple one-time rejections. **Reject Once** stays available only for one such
+  choice. Each quick action needs an ID unique across all options. Open the session to see the diff or
+  choose a persistent option.
 - Answer buttons wait 400 ms after the request appears, the kind, target, command or diff changes, or a layout change
   moves the buttons. Scrolling does not reset this delay. A stale card cannot answer a changed request.
 - An input form is not answered on the board: its card reads `Question` and opens the session.
@@ -59,7 +61,7 @@ ongoing work and results, with one-time answers for complete commands
 ## Changes
 
 - 2026-12-21, #376. Keep prior replies out of Finished and show refusals and limits before partial answers.
-
+- 2026-12-21, #444. Open the session for ambiguous one-time actions.
 - 2026-12-19, #376. Separate decisions, work and results, and follow the board order with the keyboard.
 - 2026-12-19, #444. Reserve one-time approval for complete commands without diffs.
 - 2026-11-19, #352: the cards follow the sidebar's new order, the list then Working, so idle sessions come before the

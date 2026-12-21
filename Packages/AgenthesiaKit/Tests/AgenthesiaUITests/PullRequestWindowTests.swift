@@ -13,8 +13,14 @@ import Testing
 
     /// The merge window fixture; with `gh`, `main` tracks a bare `origin` and a fake `gh` answers, failing `pr create`
     /// with `createFailure`.
-    func fixture(gh: Bool = true, createFailure: String? = nil) async throws -> MergeWindowTests.Fixture {
-        let fixture = try await merge.fixture()
+    func fixture(
+        gh: Bool = true,
+        createFailure: String? = nil,
+        nested: Bool = false
+    ) async throws
+        -> MergeWindowTests.Fixture
+    {
+        let fixture = try await merge.fixture(nested: nested)
         guard gh else { return fixture }
         let bin = fixture.directory.appending(path: "bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
@@ -70,7 +76,7 @@ import Testing
         await model.refreshPullRequest()
         #expect(model.showsOpenPullRequest && model.canOpenPullRequest && model.showsMerge)
 
-        model.requestPullRequest()
+        await model.requestPullRequest()
         let draft = try #require(model.pullRequestDraft)
         #expect(draft.title == "Add a greeting" && draft.body.isEmpty && draft.canCreate)
         #expect(draft.target.base == "main" && draft.target.remote == "origin")
@@ -104,13 +110,64 @@ import Testing
         await model.sessions.closeAll()
     }
 
+    @Test func nestedPublicationRequiresTheDisplayedOutsidePaths() async throws {
+        let fixture = try await fixture(nested: true)
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let model = fixture.model
+        await fixture.owner.send("Review the package")
+        let root = try #require(model.displayedWorktree?.directory)
+        await model.attachSessionFiles()
+        await model.refreshPullRequest()
+        await model.requestPullRequest()
+        let empty = try #require(model.pullRequestDraft)
+        #expect(!empty.canCreate && empty.failure != nil)
+        model.pullRequestDraft = nil
+
+        try "shared".write(to: root.appending(path: "file"), atomically: true, encoding: .utf8)
+        #expect(model.files.hasNoChanges && model.canOpenPullRequest)
+        await model.requestPullRequest()
+        let draft = try #require(model.pullRequestDraft)
+        #expect(draft.check?.subdirectory == "Packages/A" && draft.check?.outsidePaths == ["file"])
+        #expect(!draft.canCreate)
+        draft.confirmedOutsidePaths = true
+        draft.body = "Keep this text"
+        try "extra".write(to: root.appending(path: "extra"), atomically: true, encoding: .utf8)
+        await model.confirmPullRequest(draft)
+        #expect(model.displayedPullRequest == nil && draft.failure != nil && !draft.canCreate)
+        #expect(draft.check?.outsidePaths == ["extra", "file"] && draft.body == "Keep this text")
+        draft.confirmedOutsidePaths = true
+        await model.confirmPullRequest(draft)
+        #expect(model.displayedPullRequest?.number == 12)
+
+        try "new".write(to: root.appending(path: "shared.txt"), atomically: true, encoding: .utf8)
+        await model.refreshPullRequest()
+        await model.pushPullRequestBranch()
+        let pending = try #require(model.pendingPush)
+        #expect(pending.check.outsidePaths == ["shared.txt"] && model.showsPush)
+        try FileManager.default.moveItem(at: root.appending(path: "shared.txt"), to: root.appending(path: "other.txt"))
+        await model.pushPullRequestBranch(confirming: pending)
+        #expect(model.pendingPush == nil && model.alertMessage != nil && model.showsPush)
+        await model.pushPullRequestBranch()
+        let replacement = try #require(model.pendingPush)
+        #expect(replacement.check.outsidePaths == ["other.txt"])
+        await model.pushPullRequestBranch(confirming: replacement)
+        #expect(!model.showsPush && model.pendingPush == nil)
+
+        try write("local", to: "file.swift", in: fixture)
+        await model.refreshPullRequest()
+        #expect(model.showsPush)
+        await model.pushPullRequestBranch()
+        #expect(!model.showsPush && model.pendingPush == nil)
+        await model.sessions.closeAll()
+    }
+
     @Test func aFailureStaysInTheSheetWithItsStep() async throws {
         let fixture = try await fixture(createFailure: "GraphQL: something went wrong")
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let model = fixture.model
         try write("hello", to: "greeting", in: fixture)
         await model.refreshPullRequest()
-        model.requestPullRequest()
+        await model.requestPullRequest()
         let draft = try #require(model.pullRequestDraft)
         draft.title = "Greet"
         await model.confirmPullRequest(draft)
@@ -127,7 +184,7 @@ import Testing
         let model = fixture.model
         await model.refreshPullRequest()
         #expect(!model.showsOpenPullRequest && model.showsMerge)
-        model.requestPullRequest()
+        await model.requestPullRequest()
         #expect(model.pullRequestDraft == nil)
         await model.sessions.closeAll()
     }

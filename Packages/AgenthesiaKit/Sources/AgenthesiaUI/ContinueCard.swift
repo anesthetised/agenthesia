@@ -29,6 +29,7 @@ struct ContinueCard: View {
     let state: State
     /// The last confirmed settings the session continues with, as `settingsLine` makes them.
     var settings: String?
+    var edit: QueueEditRecovery?
     let onContinue: () -> Void
 
     /// The current value names of the select options in the agent's order, then the booleans that are on by name,
@@ -60,6 +61,10 @@ struct ContinueCard: View {
             if let settings {
                 Text(settings).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     .accessibilityLabel("Settings: \(settings)")
+            }
+            if let edit {
+                Divider()
+                edit
             }
         }
         .padding(12)

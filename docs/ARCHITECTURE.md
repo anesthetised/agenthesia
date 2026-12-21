@@ -172,8 +172,9 @@ New sessions start from the draft ([ADR-0040](adr/0040-composer-first-session-st
 `RootView` removes the draft with `DraftSendTransition`, which sets the `draftLeaving` environment value. The draft's
 state lives in `SessionWindowModel` (`draft`, `draftDirectory`, `draftAgent`, `draftError`). The project menu lists
 `ProjectRecord.recent` (by each project's newest session), marked by `isDraftProject`; with nothing picked, the project
-of the newest session is used, named by `draftProjectName`. `draftNeedsAgent` (no agent choice and no custom command)
-swaps the text field for `ManageAgentsButton`. The Agent chip lists `AgentCatalog.choices` (the newest installed
+of the newest session is used, named by `draftProjectName`. For a new session, `draftNeedsAgent` (no agent choice and no custom command)
+swaps the text field for `ManageAgentsButton`. A failed launch retains its editor, including attachment paste
+and drop. Starting it again still requires an agent. The Agent chip lists `AgentCatalog.choices` (the newest installed
 version of each agent, then local agents), Custom Command… (`CustomCommandSheet`, parsed by `RootView.launchCommand`)
 and Manage Agents…; with nothing picked it uses `AgentCatalog.defaultChoice`, the agent remembered by `remember` under
 the `lastAgent` defaults key while it is still offered, else the first choice. `DraftCheckout` is the Checkout chip,
@@ -369,6 +370,9 @@ The oldest pending permission request is docked above the composer card (`Permis
 `DockedPermission` builds it from `SessionController.pendingPermissions`, which follow the operation until resolution.
 `TranscriptState` applies tool updates to matching pending rows in log order, including during replay. The controller
 refreshes these requests without waiting for a transcript frame. Later tool updates leave the decision row alone.
+`PendingPermission.operationID` changes with each committed change to the operation, including a return to an
+earlier value. A notification can reject only the same request and operation. Quick actions require a single
+option of that kind and an ID unique across all choices.
 `PermissionCommand` derives the preview for the session and menu from the current call, preserving ambiguous
 argument fields as JSON. Only `explicitCommand` can qualify for quick approval. The buttons wrap
 (`WrappingLayout`). Each request, updated command or changed diff gets a new card identity, so `PermissionArming` ignores clicks and shortcuts for 400 ms
@@ -420,6 +424,9 @@ resolved by `SessionManager.originLabel` from the sessions open in this launch. 
 last entry for text editing without rebuilding its attachments. An open edit holds the queue:
 `SessionWindowModel.settleQueueEdit()` reconciles the displayed edit and dirty background edits with one
 `SessionController.holdQueue()` per session and window. Navigating away releases an unchanged edit.
+`QueueEditRecovery` reads this window's draft for the disconnected session, including a failed Continue
+before a controller is available. Cancel checks the session and draft again before releasing the hold.
+Reconnecting transfers the hold to the replacement controller.
 Saving compares the original text inside the serialized mutation. After a conflict the newer queue entry
 survives and the editor keeps its hold until the user chooses Keep as Draft or cancels. Saving, cancelling and closing release their holds.
 `queueEdits` counts the holds in memory (one per window, never stored); `drainQueue` does nothing while it is nonzero,
@@ -522,7 +529,7 @@ so the first row need not wait for a new table. A query change never animates. A
 Each row carries its project (`nil` while unknown). `ProjectBadge.initials` draws a row's badge; its tint is a 64-bit
 FNV-1a hash of the name, since `hashValue` changes per launch. `SidebarReason` (Core, pure) derives a row's reason from
 `LiveSession.Activity`, so it never contradicts the status symbol; a permission request that names its call only by id
-takes the title the agent reported earlier (`PendingPermission.callTitle`), and the running turn's origin label comes
+takes the latest reported title (`PendingPermission.callTitle`), and the running turn's origin label comes
 from `TranscriptState.turnOrigin`. `SubtitleLayout` lays out the second line. The time is the last activity:
 `SessionController.lastActivity` for a live session (the minute of the last stored event, set at most once a minute and
 seeded when history loads), `PersistenceStore.lastEvents()` for a saved one (`SessionLibrary.lastEvents()` returns it
@@ -578,7 +585,9 @@ append-only in the schema itself (`event_no_delete`); migration `v8-session-dele
 events of a session listed in `session_deletion`, which `PersistenceStore.deleteSession` fills and empties inside its
 one transaction (mark, delete the events, which hold the queue too, delete the record, unmark). `event` is the only
 table that references a session, and a test lists the foreign keys so a new one cannot be forgotten.
-`SessionManager.delete` refuses a live or starting session (`DeleteError.live`) and one being merged, discarded or
+A missing checkout can leave a session branch. The confirmation names that branch and its commit count
+when available. Delete repeats the summary under the session's deletion reservation and rejects a changed summary.
+`SessionManager.delete` refuses a live or starting session (`DeleteError.live`) and one being merged, pushed, discarded or
 deleted (`busy`); it removes the files first and deletes nothing when that fails: a worktree Agenthesia created goes
 through `SessionWorkspace.remove` (ADR-0032's checks; skipped when it is already gone after a discard or merge, or
 when neither it nor the project exists), and the folder of a session without a project goes to the Trash
@@ -662,7 +671,7 @@ return and uses the latest snapshot. `SystemAttention` clears pending and delive
 
 `SystemAttention` routes a tap via `agenthesia://session/<id>` (`App/Info.plist`) to `RootView`'s `onOpenURL`.
 `WindowTarget` parses the URL for selection only (`SessionWindowModel.activate`). Decisions bypass activation.
-`SessionAttention.reject` rechecks the pending request and one-time rejection option by session and request ID.
+`SessionAttention.reject` rechecks the session, request and operation IDs plus the unique one-time rejection option.
 `LiveSession.Activity.attention` maps each session to blocking, failed, finished or none
 ([behavior](behavior/attention.md)). `SessionManager.attentionCount` counts blocking and failed owners once
 for the menu and the Dock. `AttentionSink.setDock(badge:live:)` also carries the nonfailed owner count.
@@ -676,7 +685,7 @@ The menu bar item ([ADR-0046](adr/0046-session-board-and-menu-bar.md), [behavior
 Working shelf and unread results. A session opens through
 its `WindowTarget` URL as a notification does. Background menus and banners only offer a one-time rejection.
 `PermissionChoice` permits a one-time approval on the [board](behavior/board.md) only for an explicit, fully
-displayed command without a diff. `WindowPresence` counts visible main-capable windows from
+displayed command without a diff and unambiguous options. `WindowPresence` counts visible main-capable windows from
 AppKit window notifications. Tests cover view sizes and entries as data. Only the running app can exercise the system
 item itself (see [M16](PLAN.md#m16-multi-agent-workflow-2026-11-07) for the scope of those checks).
 
@@ -878,14 +887,20 @@ merge, a remote that moved (rejected, nothing undone), no or a local upstream, a
 (`SessionWorkspace.remoteUpstream`, from ADR-0047's `upstream(of:in:)`) and `gh auth status` succeeding through
 `/usr/bin/env gh` with the login-shell environment (`gitHubCLIIsSignedIn`, a positive answer kept for the launch).
 `openPullRequest` refuses a busy session (`canBeginMerge`), marks it in `pushingIDs` (merge and discard refuse it
-meanwhile), commits the uncommitted changes (`commitUncommittedChanges`, `--no-verify`), pushes with `pushBranch`
-(`git push -u`, sharing the base push's output file, `GIT_TERMINAL_PROMPT=0` and 2-minute stop) and runs `gh pr create`
+meanwhile), commits the uncommitted changes (`commitUncommittedChanges`, `--no-verify`), pushes without
+prompting or forcing (two-minute timeout) and runs `gh pr create`
 (`GH_PROMPT_DISABLED`), reading the number from the URL it prints. The result is appended as its own event kind,
 `session.pullRequestOpened` with `PullRequest(url, number)`, through the session's log (`SessionManager.append`), which
 shows it in a live controller at once; builds that do not know the kind skip it, which a new `SessionEvent` case would not allow.
 `TranscriptState.pullRequest` replays it with a notice. `PullRequestFlow` (UI) hosts the sheet and rechecks the target
 or, with a pull request, `hasUnpushedWork` for Push, keyed on the session, the file index, the status and the pull
 request. The discard summary names the branch's remote upstream. Tests use a local bare remote and a fake `gh`.
+
+For a nested session, `SessionManager.publishCheck` compares the whole worktree and outgoing history with
+the local remote-tracking ref for the base (Create) or session branch (Push). It does not fetch. Git lists
+both sides of renames and files reverted in later commits. The destination and byte-exact outside paths are
+checked before committing and again against the resulting commit. Only that commit is pushed. Create then
+sets tracking explicitly. A late change can leave a local commit for the next attempt.
 
 Sessions in a Git project's own folder ([ADR-0043](adr/0043-sessions-in-the-project-folder.md), see *folder
 sessions* above) have no worktree, so `removableWorktree` fails for them and neither Push nor Open Pull Request… is

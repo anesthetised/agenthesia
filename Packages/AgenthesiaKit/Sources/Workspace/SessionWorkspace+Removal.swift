@@ -141,6 +141,11 @@ extension SessionWorkspace {
         }
     }
 
+    /// Removing the checkout by hand can leave the branch behind.
+    package static func hasRemainingBranch(_ worktree: Worktree) async throws -> Bool {
+        try await blocking { hasBranch(worktree) }
+    }
+
     static func hasBranch(_ worktree: Worktree) -> Bool {
         (try? git(["rev-parse", "--verify", "--quiet", "refs/heads/\(worktree.branch)"], in: worktree.projectDirectory))
             != nil

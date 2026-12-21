@@ -3,7 +3,7 @@ public import Foundation
 public import MCP
 import Observation
 public import Persistence
-import Workspace
+package import Workspace
 
 /// The app's live sessions (ADR-0026). Windows select an owner; closing a window never ends a session.
 @MainActor @Observable
@@ -92,9 +92,9 @@ public final class SessionManager {
 
     /// The owner that has the session live, or a new one that continues it once earlier owners of the
     /// session have closed, so one owner writes to its log at a time (ADR-0017). Nil while its worktree is
-    /// being discarded or merged.
+    /// being discarded, deleted or merged.
     @discardableResult public func resume(_ session: SessionRecord) -> LiveSession? {
-        guard !isDiscarding(session.id), !isMerging(session.id) else { return nil }
+        guard !isDiscarding(session.id), !isMerging(session.id), !deletingIDs.contains(session.id) else { return nil }
         if let live = owner(of: session.id) { return live }
         settledIDs.remove(session.id)
         let previous = owners.filter { $0.sessionID == session.id }
@@ -171,25 +171,22 @@ public final class SessionManager {
     /// Whether the session has a worktree Agenthesia created and nothing blocks discarding or merging it now.
     /// Callers check the recorded outcome (`SessionLibrary.worktreeOutcomes`) themselves.
     public func canDiscard(_ session: SessionRecord, project: ProjectRecord?) -> Bool {
-        guard let project, !isDiscarding(session.id), !isMerging(session.id), !isStarting(session.id),
-            !pushingIDs.contains(session.id)
-        else {
-            return false
-        }
+        guard let project, !isOccupied(session.id) else { return false }
         return worktree(of: session, project: project) != nil
     }
 
     /// What discarding would lose, for the confirmation.
     public struct DiscardSummary: Equatable, Sendable {
         public let uncommittedFiles: Int
-        public let commits: Int
+        /// After a squash we only saved the destination commit, so we cannot count later session commits.
+        public let commits: Int?
         public let branch: String
         /// The branch's upstream on a remote, e.g. `origin/fix-login`, which discarding leaves alone (ADR-0045).
         public var remoteBranch: String? = nil
     }
 
     public enum DiscardError: LocalizedError, Equatable {
-        case notRemovable, starting, alreadyRemoved, merging, pushing
+        case notRemovable, starting, alreadyRemoved, merging, pushing, deleting
 
         public var errorDescription: String? {
             switch self {
@@ -198,16 +195,20 @@ public final class SessionManager {
             case .alreadyRemoved: "The worktree of this session was already removed."
             case .merging: "The session is being merged. Try again once the merge has finished."
             case .pushing: "The session’s branch is being pushed. Try again once the push has finished."
+            case .deleting: "The session is being deleted."
             }
         }
     }
 
     public func discardSummary(_ session: SessionRecord) async throws -> DiscardSummary {
-        let (worktree, _) = try await removableWorktree(session)
-        let counts = try await SessionWorkspace.discardSummary(of: worktree, baseRevision: session.baseRevision)
+        let (worktree, outcome) = try await removableWorktree(session)
+        let counts = try await SessionWorkspace.discardSummary(
+            of: worktree,
+            baseRevision: outcome == nil ? session.baseRevision : nil
+        )
         return DiscardSummary(
             uncommittedFiles: counts.uncommittedFiles,
-            commits: counts.commits,
+            commits: outcome == nil ? counts.commits : nil,
             branch: worktree.branch,
             remoteBranch: await SessionWorkspace.remoteUpstream(of: worktree.branch, in: worktree.directory)?.name
         )
@@ -221,6 +222,7 @@ public final class SessionManager {
         guard !isStarting(session.id) else { throw DiscardError.starting }
         guard !isMerging(session.id) else { throw DiscardError.merging }
         guard !pushingIDs.contains(session.id) else { throw DiscardError.pushing }
+        guard !deletingIDs.contains(session.id) else { throw DiscardError.deleting }
         let task = Task {
             let (worktree, outcome) = try await removableWorktree(session)
             for owner in owners where owner.sessionID == session.id { await end(owner) }
@@ -256,7 +258,7 @@ public final class SessionManager {
     public enum MergeCheck: Equatable, Sendable {
         /// Files changed from the merge base, uncommitted ones included, and the commits on the session branch.
         /// `pushRemote` is where the base branch's upstream lives, so the merge can push it (ADR-0045).
-        case ready(baseBranch: String, files: Int, commits: Int, pushRemote: String? = nil)
+        case ready(baseBranch: String, files: Int, commits: Int, paths: [String], pushRemote: String? = nil)
         case blocked(String)
     }
 
@@ -324,9 +326,9 @@ public final class SessionManager {
         let (worktree, outcome) = try await removableWorktree(session)
         guard outcome == nil else { throw DiscardError.alreadyRemoved }
         switch try await SessionWorkspace.mergeCheck(of: worktree, into: base, baseRevision: session.baseRevision) {
-        case .ready(let files, let commits):
+        case .ready(let files, let commits, let paths):
             let remote = await SessionWorkspace.pushRemote(of: base, in: worktree.projectDirectory)
-            return .ready(baseBranch: base, files: files, commits: commits, pushRemote: remote)
+            return .ready(baseBranch: base, files: files, commits: commits, paths: paths, pushRemote: remote)
         case .blocked(let blocker): return .blocked(blocker.explanation)
         }
     }
@@ -338,7 +340,8 @@ public final class SessionManager {
     @discardableResult public func merge(
         _ session: SessionRecord,
         message: String,
-        push: Bool = false
+        push: Bool = false,
+        expectedPaths: [String]? = nil
     ) async throws -> String {
         let id = session.id
         guard let base = session.baseBranch else {
@@ -353,13 +356,15 @@ public final class SessionManager {
             let resolve = environment ?? LiveSession.shellEnvironment
             let values = await resolve().values
             let commit: String
+            let tip: String
             do {
-                commit = try await SessionWorkspace.merge(
+                (commit, tip) = try await SessionWorkspace.mergeWithTip(
                     worktree,
                     into: base,
                     baseRevision: session.baseRevision,
                     message: message,
-                    environment: values
+                    environment: values,
+                    expectedPaths: expectedPaths
                 )
             } catch let failure as SessionWorkspace.MergeFailure {
                 throw MergeError(failure)
@@ -382,7 +387,7 @@ public final class SessionManager {
                     try await SessionWorkspace.push(base, in: worktree.projectDirectory, environment: values)
                 } catch { pushFailure = error.localizedDescription }
             }
-            do { try await SessionWorkspace.remove(worktree) } catch {
+            do { try await SessionWorkspace.remove(worktree, afterMerging: tip) } catch {
                 let pushed = pushFailure.map { " The push failed too: \($0)" } ?? ""
                 throw MergeError.worktreeKept(commit: commit, reason: error.localizedDescription + pushed)
             }
@@ -400,7 +405,7 @@ public final class SessionManager {
     }
 
     private func isOccupied(_ id: UUID) -> Bool {
-        isMerging(id) || isDiscarding(id) || isStarting(id) || pushingIDs.contains(id)
+        isMerging(id) || isDiscarding(id) || isStarting(id) || pushingIDs.contains(id) || deletingIDs.contains(id)
     }
 
     /// Starting a new session or continuing a saved one.
@@ -419,7 +424,13 @@ public final class SessionManager {
         return working != root && !working.hasPrefix(root + "/")
     }
 
-    func worktree(of session: SessionRecord, project: ProjectRecord) -> SessionWorkspace.Worktree? {
+    /// A session can start before its project appears in the window's sidebar snapshot.
+    package func worktreeForFiles(_ session: SessionRecord) async -> SessionWorkspace.Worktree? {
+        guard let project = try? await library.project(id: session.projectID) else { return nil }
+        return worktree(of: session, project: project)
+    }
+
+    package func worktree(of session: SessionRecord, project: ProjectRecord) -> SessionWorkspace.Worktree? {
         SessionWorkspace.Worktree(
             projectDirectory: URL(filePath: project.rootPath, directoryHint: .isDirectory),
             workingDirectory: URL(filePath: session.workingDirectory, directoryHint: .isDirectory),

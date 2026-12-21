@@ -10,6 +10,8 @@ extension SessionWorkspace {
         public let projectDirectory: URL
         public let directory: URL
         public let branch: String
+        /// The session's working folder inside this worktree, nil at the repository root.
+        public let subdirectory: String?
 
         /// Nil unless `workingDirectory` is `<worktreesRoot>/<project directory name>/<session id>` or inside it,
         /// as `prepare` creates it, and `branch` is this session's (`isSessionBranch`). Non-Git sessions and sessions
@@ -34,6 +36,7 @@ extension SessionWorkspace {
             else { return nil }
             self.projectDirectory = projectDirectory
             directory = expected
+            subdirectory = working == expected.path ? nil : String(working.dropFirst(expected.path.count + 1))
             self.branch = branch
         }
     }
@@ -76,9 +79,15 @@ extension SessionWorkspace {
 
     /// Removes the worktree and its branch; idempotent, so a failed attempt can be retried. A directory deleted
     /// by hand is pruned. An existing directory must be a listed worktree on this session's branch.
-    public static func remove(_ worktree: Worktree) async throws {
+    /// Only explicit discard may force removal. After Merge, preserve new files and commits.
+    public static func remove(_ worktree: Worktree, afterMerging tip: String? = nil) async throws {
         try await blocking {
             let project = worktree.projectDirectory
+            func checkTip() throws {
+                if let tip, try git(["rev-parse", "--verify", "refs/heads/\(worktree.branch)"], in: project) != tip {
+                    throw WorkspaceError(message: "The session branch changed after merging. It was kept.")
+                }
+            }
             if FileManager.default.fileExists(atPath: worktree.directory.path) {
                 guard try isRegistered(worktree) else {
                     throw WorkspaceError(
@@ -95,11 +104,14 @@ extension SessionWorkspace {
                         message: "The worktree is no longer on “\(worktree.branch)”. It was left in place."
                     )
                 }
-                try git(["worktree", "remove", "--force", worktree.directory.path], in: project)
+                try checkTip()
+                let flags = tip == nil ? ["--force"] : []
+                try git(["worktree", "remove"] + flags + [worktree.directory.path], in: project)
             } else {
                 try git(["worktree", "prune"], in: project)
             }
             if hasBranch(worktree) {
+                try checkTip()
                 try git(["branch", "-D", worktree.branch], in: project)
             }
         }
@@ -127,6 +139,11 @@ extension SessionWorkspace {
                 && URL(filePath: String(line.dropFirst("worktree ".count))).resolvingSymlinksInPath()
                     .standardizedFileURL.path == worktree.directory.path
         }
+    }
+
+    /// Removing the checkout by hand can leave the branch behind.
+    package static func hasRemainingBranch(_ worktree: Worktree) async throws -> Bool {
+        try await blocking { hasBranch(worktree) }
     }
 
     static func hasBranch(_ worktree: Worktree) -> Bool {

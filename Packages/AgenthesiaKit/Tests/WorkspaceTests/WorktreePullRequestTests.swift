@@ -46,6 +46,40 @@ import Testing
         return (fixture, worktree, fixture.directory.appending(path: "remote.git"))
     }
 
+    @Test func nestedPushPublishesTheCheckedCommitEvenIfTheBranchMoves() async throws {
+        let (fixture, _) = try await WorktreeUpstreamTests().fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let id = UUID()
+        let (_, tree) = try await fixture.prepare(id)
+        let package = tree.directory.appending(path: "Package")
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        let nested = try #require(
+            SessionWorkspace.Worktree(
+                projectDirectory: fixture.repo,
+                workingDirectory: package,
+                sessionID: id,
+                branch: tree.branch,
+                worktreesRoot: fixture.trees
+            )
+        )
+        try await SessionWorkspace.git(["mv", "file", "Package/file"], in: tree.directory)
+        try await fixture.commit("Move into package", in: tree.directory)
+        let checked = try await SessionWorkspace.publication(of: nested, baseBranch: "main", includeUncommitted: false)
+        #expect(checked.outsidePaths == ["file"])
+        try await SessionWorkspace.git(["mv", "Package/file", "unexpected"], in: tree.directory)
+        try await fixture.commit("Later work", in: tree.directory)
+        try await SessionWorkspace.push(
+            checked,
+            from: nested,
+            environment: ProcessInfo.processInfo.environment
+        )
+        let remote = fixture.directory.appending(path: "remote.git")
+        #expect(try await SessionWorkspace.git(["rev-parse", tree.branch], in: remote) == checked.tip)
+        try await SessionWorkspace.trackPublishedBranch(nested, on: checked.remote)
+        let next = try await SessionWorkspace.publication(of: nested, baseBranch: nil, includeUncommitted: false)
+        #expect(next.outsidePaths == ["unexpected"])
+    }
+
     @Test func commitsPushesAndCreatesThePullRequest() async throws {
         let (fixture, worktree, remote) = try await fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }

@@ -138,7 +138,8 @@ final class DiffTextView: NSTextView {
         guard let document, let range = Self.lines(in: selectedRange(), lineStarts: lineStarts),
             range.upperBound < lines.count
         else { return nil }
-        return DiffQuote.make(path: document.path, lines: Array(lines[range]), stale: stale)
+        let path = model?.review?.quotePath(document.path) ?? document.path
+        return DiffQuote.make(path: path, lines: Array(lines[range]), stale: stale)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

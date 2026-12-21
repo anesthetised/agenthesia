@@ -197,6 +197,8 @@ Right-click on a row:
   session failed to start.` when it stored nothing). A project session with [pasted images](composer.md#attachments)
   adds `Its image attachment folder will be moved to the Trash.` ([ADR-0018](../adr/0018-composer-attachments.md)).
   The confirmation ends with `Its history will be deleted. This cannot be undone.` and `Delete` / `Cancel`.
+  If the checkout was removed separately, the warning names any remaining branch that will be deleted and
+  its commit count when available. If the summary changes before deletion, review the warning again.
   The worktree and its branch and any scratch folder go first. If removal fails, the history stays and
   `Cannot Delete the Session` shows the error. A window showing the session goes to the board. Live rows have no
   such item: a session is settled first.
@@ -221,6 +223,7 @@ their next refresh, and a finished deletion triggers one in every window.
 
 ## Changes
 
+- 2026-12-21, #446. Warn about a remaining branch and recheck the deletion summary.
 - 2026-12-21, #444. Keep the requested operation’s title current.
 - 2026-12-12, #383: Delete names the image attachment folder when it goes to the Trash.
 

@@ -53,17 +53,19 @@ public import Workspace
         return (changes[start...] + changes[..<start]).first { !isViewed($0.path) && $0.path != path }?.path
     }
 
-    /// Drops the marks whose file has changed, or has left `current`.
-    public func keep(matching current: [String: Fingerprint]) {
-        let kept = Self.surviving(fingerprints, current: current)
+    /// Drop changed or missing files only if the mark is still the one the refresh checked.
+    public func keep(matching current: [String: Fingerprint], from snapshot: [String: Fingerprint]) {
+        let kept = Self.surviving(fingerprints, current: current, snapshot: snapshot)
         if kept != fingerprints { fingerprints = kept }
     }
 
-    /// The marks that still describe their file.
+    /// A mark added or replaced while the fingerprints were read waits for the next refresh.
     public nonisolated static func surviving(
         _ marks: [String: Fingerprint],
-        current: [String: Fingerprint]
+        current: [String: Fingerprint],
+        snapshot: [String: Fingerprint]? = nil
     ) -> [String: Fingerprint] {
-        marks.filter { current[$0.key] == $0.value }
+        let checked = snapshot ?? marks
+        return marks.filter { checked[$0.key] != $0.value || current[$0.key] == $0.value }
     }
 }

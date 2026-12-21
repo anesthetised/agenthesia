@@ -9,6 +9,8 @@ extension SessionManager {
         case discarded
         /// The worktree and branch go first; nil when Git could not count what they hold.
         case worktree(DiscardSummary?)
+        /// The checkout is gone, but deleting this session still deletes its branch.
+        case branch(name: String, commits: Int?)
         /// A session without a project: its folder goes to the Trash (ADR-0048).
         case folder(name: String, files: Int)
         /// The session never stored an event.
@@ -17,50 +19,55 @@ extension SessionManager {
     }
 
     public enum DeleteError: LocalizedError, Equatable {
-        case live, busy
+        case live, busy, changed
 
         public var errorDescription: String? {
             switch self {
             case .live: "Settle the session first."
-            case .busy: "The session is being merged, discarded or deleted. Try again once that has finished."
+            case .busy: "The session is being merged, pushed, discarded or deleted. Try again once that has finished."
+            case .changed: "The work to be deleted changed. Choose Delete Session again to review it."
             }
         }
     }
 
     public func deleteSummary(_ session: SessionRecord) async throws -> DeleteSummary {
         let events = try await library.lastEvents()
-        // A session with no event but Unsettles never started.
-        let started = events.recorded.contains(session.id)
+        if let project = try await library.project(id: session.projectID) {
+            if let folder = scratchFolder(of: session, project: project) {
+                return .folder(name: folder.lastPathComponent, files: Self.fileCount(in: folder))
+            }
+            // A recorded merge can leave a worktree with new work. Check the same path delete will remove.
+            if let worktree = worktree(of: session, project: project) {
+                if FileManager.default.fileExists(atPath: worktree.directory.path) {
+                    return .worktree(try? await discardSummary(session))
+                }
+                if events.outcomes[session.id] == nil, try await SessionWorkspace.hasRemainingBranch(worktree) {
+                    return .branch(name: worktree.branch, commits: try? await discardSummary(session).commits)
+                }
+            }
+        }
         switch events.outcomes[session.id] {
         case .merged: return .merged
         case .discarded: return .discarded
-        case nil: break
+        // A session with no event but Unsettles never started.
+        case nil: return events.recorded.contains(session.id) ? .history : .failedToStart
         }
-        guard let project = try await library.project(id: session.projectID) else {
-            return started ? .history : .failedToStart
-        }
-        if let folder = scratchFolder(of: session, project: project) {
-            return .folder(name: folder.lastPathComponent, files: Self.fileCount(in: folder))
-        }
-        if let worktree = worktree(of: session, project: project),
-            FileManager.default.fileExists(atPath: worktree.directory.path)
-        {
-            return .worktree(try? await discardSummary(session))
-        }
-        return started ? .history : .failedToStart
     }
 
     /// Deletes a saved session for good (ADR-0044). Its files go first: a worktree Agenthesia created, under
     /// ADR-0032's checks, or the folder of a session without a project, to the Trash. When that fails nothing is
     /// deleted. Then its record and events go in one transaction. A live session is refused.
-    public func delete(_ session: SessionRecord) async throws {
+    public func delete(_ session: SessionRecord, confirmed: DeleteSummary? = nil) async throws {
         let id = session.id
         guard owner(of: id) == nil, !owners.contains(where: { $0.sessionID == id && $0.isStarting }) else {
             throw DeleteError.live
         }
-        guard !isDiscarding(id), !isMerging(id), !deletingIDs.contains(id) else { throw DeleteError.busy }
+        guard !isDiscarding(id), !isMerging(id), !pushingIDs.contains(id), !deletingIDs.contains(id) else {
+            throw DeleteError.busy
+        }
         deletingIDs.insert(id)
         defer { deletingIDs.remove(id) }
+        if let confirmed, try await deleteSummary(session) != confirmed { throw DeleteError.changed }
         let images = try projectImages(for: id)
         if let project = try await library.project(id: session.projectID) {
             if let folder = scratchFolder(of: session, project: project) {
@@ -68,7 +75,7 @@ extension SessionManager {
             } else if let worktree = worktree(of: session, project: project) {
                 let outcome = try await library.worktreeOutcomes()[id]
                 let exists = FileManager.default.fileExists(atPath: worktree.directory.path)
-                // A discarded or merged worktree is gone; a project removed by hand leaves nothing to run Git in.
+                // Skip an already removed worktree or a missing project with no worktree left.
                 if exists || (outcome == nil && FileManager.default.fileExists(atPath: project.rootPath)) {
                     try await SessionWorkspace.remove(worktree)
                 }

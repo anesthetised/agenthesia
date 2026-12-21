@@ -46,6 +46,47 @@ extension WorktreeDiscardTests {
         await manager.closeAll()
     }
 
+    @Test func deletingAndPublishingCannotUseTheSameWorktreeAtOnce() async throws {
+        let fixture = try await fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let manager = fixture.manager
+        let (owner, session) = try await start(fixture)
+        await manager.end(owner)
+        manager.pushingIDs.insert(session.id)
+        await #expect(throws: SessionManager.DeleteError.busy) { try await manager.delete(session) }
+        manager.pushingIDs.remove(session.id)
+        manager.deletingIDs.insert(session.id)
+        #expect(!manager.canBeginMerge(session.id) && manager.resume(session) == nil)
+        await #expect(throws: SessionManager.DiscardError.deleting) { try await manager.discard(session) }
+        await #expect(throws: SessionManager.PullRequestError.self) { try await manager.push(session) }
+        #expect(FileManager.default.fileExists(atPath: session.workingDirectory))
+    }
+
+    @Test func aBranchThatOutlivesItsWorktreeIsIncludedInDeletion() async throws {
+        let fixture = try await fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let manager = fixture.manager
+        let (owner, session) = try await start(fixture)
+        await owner.send("hello")
+        let working = URL(filePath: session.workingDirectory)
+        try "unique".write(to: working.appending(path: "new.txt"), atomically: true, encoding: .utf8)
+        try await git(["add", "."], in: working)
+        try await git(["commit", "-qm", "Work"], in: working)
+        await manager.end(owner)
+        let original = try await manager.deleteSummary(session)
+        try await git(["worktree", "remove", working.path], in: fixture.repo)
+        let branch = try #require(session.branch)
+        let summary = try await manager.deleteSummary(session)
+        #expect(summary == .branch(name: branch, commits: 1))
+        await #expect(throws: SessionManager.DeleteError.changed) {
+            try await manager.delete(session, confirmed: original)
+        }
+        #expect(try await branches(fixture.repo).contains(branch))
+        try await manager.delete(session, confirmed: summary)
+        #expect(try await !branches(fixture.repo).contains(branch))
+        #expect(try await isGone(session, in: manager))
+    }
+
     @Test func anUnreadableAttachmentLocationKeepsTheSessionForRetry() async throws {
         let fixture = try await fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
@@ -90,7 +131,7 @@ extension WorktreeDiscardTests {
         #expect(try await isGone(session, in: manager))
     }
 
-    @Test func aDiscardedOrMergedSessionLosesOnlyItsHistory() async throws {
+    @Test func deletingAMergedSessionAlsoAccountsForAnyRemainingWorktree() async throws {
         let fixture = try await fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let manager = fixture.manager
@@ -111,8 +152,13 @@ extension WorktreeDiscardTests {
             [SessionEvent.worktreeRemoved(.merged(commit: "abc", into: "main")).storedEvent()],
             to: merged.id
         )
-        #expect(try await manager.deleteSummary(merged) == .merged)
         // A merge whose removal failed leaves its worktree; deleting removes it too.
+        #expect(
+            try await manager.deleteSummary(merged)
+                == .worktree(
+                    .init(uncommittedFiles: 0, commits: nil, branch: SessionWorkspace.legacyBranchName(for: id))
+                )
+        )
         try await manager.delete(merged)
         #expect(try await isGone(merged, in: manager))
         #expect(manager.logs[merged.id] == nil)

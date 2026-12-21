@@ -77,7 +77,7 @@ import Testing
         try await SessionWorkspace.git(["merge", "-q", "--ff-only", "origin/main"], in: fixture.repo)
         #expect(
             try await SessionWorkspace.mergeCheck(of: worktree, into: "main", baseRevision: upstream)
-                == .ready(files: 1, commits: 0)
+                == .ready(files: 1, commits: 0, paths: ["session"])
         )
         review = try await SessionWorkspace.review(
             in: workspace.workingDirectory,
@@ -112,7 +112,7 @@ import Testing
         )
         #expect(
             try await SessionWorkspace.mergeCheck(of: worktree, into: "main", baseRevision: workspace.baseRevision)
-                == .ready(files: 1, commits: 0)
+                == .ready(files: 1, commits: 0, paths: ["session"])
         )
     }
 

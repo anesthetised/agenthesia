@@ -9,6 +9,7 @@ struct ReviewFileRow: View {
     let lines: ChangeStats.Lines?
     let isBinary: Bool
     let isViewed: Bool
+    let canToggleViewed: Bool
     let onToggleViewed: () -> Void
 
     var body: some View {
@@ -36,7 +37,11 @@ struct ReviewFileRow: View {
             )
             .labelStyle(.iconOnly).buttonStyle(.borderless)
             .foregroundStyle(isViewed ? Color.accentColor : .secondary)
-            .help(isViewed ? "Mark as unviewed" : "Mark as viewed (⌥⌘V)")
+            .disabled(!canToggleViewed)
+            .help(
+                canToggleViewed
+                    ? (isViewed ? "Mark as unviewed" : "Mark as viewed (⌥⌘V)") : "Show latest to mark as viewed"
+            )
         }
     }
 }

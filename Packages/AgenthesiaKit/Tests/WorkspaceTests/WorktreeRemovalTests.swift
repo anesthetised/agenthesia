@@ -227,15 +227,18 @@ import Testing
         let id = UUID()
         let (workspace, worktree) = try await fixture.prepare(id)
         let subdirectory = workspace.workingDirectory.appending(path: "packages/foo")
-        #expect(
+        let nested = try #require(
             SessionWorkspace.Worktree(
                 projectDirectory: workspace.projectDirectory,
                 workingDirectory: subdirectory,
                 sessionID: id,
                 branch: workspace.branch,
                 worktreesRoot: fixture.trees
-            ) == worktree
+            )
         )
+        #expect(nested.directory == worktree.directory && nested.projectDirectory == worktree.projectDirectory)
+        #expect(nested.branch == worktree.branch && nested.subdirectory == "packages/foo")
+        #expect(worktree.subdirectory == nil)
         // A wrong id, the user's own checkout, a path outside the root, a sibling with the same prefix.
         for (directory, sessionID) in [
             (workspace.workingDirectory, UUID()),

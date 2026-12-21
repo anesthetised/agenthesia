@@ -60,6 +60,21 @@ import Testing
         #expect(ViewedMarks().nextUnviewed(after: nil, in: []) == nil)
     }
 
+    @Test func refreshReconcilesOnlyTheMarksItChecked() {
+        let marks = ViewedMarks()
+        for path in ["changed", "gone", "unmarked", "remarked"] { marks.mark(path, as: fingerprint()) }
+        let snapshot = marks.fingerprints
+        let current = ["changed": fingerprint(size: 5), "unmarked": fingerprint(), "remarked": fingerprint()]
+
+        // The user acts while refresh is off the main actor reading the snapshot's files.
+        marks.mark("new", as: fingerprint())
+        marks.unmark("unmarked")
+        marks.unmark("remarked")
+        marks.mark("remarked", as: fingerprint(size: 6))
+        marks.keep(matching: current, from: snapshot)
+        #expect(marks.fingerprints == ["new": fingerprint(), "remarked": fingerprint(size: 6)])
+    }
+
     @Test func keepDropsChangedMarksAndReadsFingerprintsFromDisk() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "viewed-marks-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -71,10 +86,10 @@ import Testing
         #expect(read.size == 4 && read.status == .untracked && read.modified != nil)
         let marks = ViewedMarks()
         marks.mark("file", as: read)
-        marks.keep(matching: ["file": read])
+        marks.keep(matching: ["file": read], from: marks.fingerprints)
         #expect(marks.isViewed("file"))
         try "three\n".write(to: file, atomically: true, encoding: .utf8)
-        marks.keep(matching: ["file": .read(change, in: root)])
+        marks.keep(matching: ["file": .read(change, in: root)], from: marks.fingerprints)
         #expect(!marks.isViewed("file"))
         let missing = ViewedMarks.Fingerprint.read(Change(path: "none", previousPath: nil, status: .deleted), in: root)
         #expect(missing.size == nil && missing.modified == nil)

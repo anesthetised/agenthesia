@@ -1,6 +1,7 @@
 import Foundation
 import Persistence
 import Testing
+import Workspace
 
 @testable import AgenthesiaCore
 @testable import AgenthesiaUI
@@ -15,7 +16,7 @@ import Testing
     }
 
     /// A repository on `main` and a MockAgent session in its worktree, shown in a window.
-    func fixture() async throws -> Fixture {
+    func fixture(nested: Bool = false) async throws -> Fixture {
         let directory = FileManager.default.temporaryDirectory.appending(path: "window-merge-\(UUID())")
         let repo = directory.appending(path: "repo")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
@@ -36,7 +37,14 @@ import Testing
                 .map { package.appending(path: $0) }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
         )
         let model = SessionWindowModel(sessions: sessions)
-        model.start(directory: repo, executable: binary.path, arguments: ["--reopen"])
+        if nested {
+            try await shell(
+                "mkdir -p Packages/A && echo original > Packages/A/file.swift && git add . && git commit -qm Package",
+                in: repo
+            )
+        }
+        let start = nested ? repo.appending(path: "Packages/A") : repo
+        model.start(directory: start, executable: binary.path, arguments: ["--reopen"])
         let owner = try #require(model.owner)
         #expect(!model.canMerge)
         await owner.startup?.value
@@ -64,6 +72,59 @@ import Testing
         #expect(status == 0)
     }
 
+    @Test func nestedReviewShowsOutsidePathsAndRechecksThemOnMerge() async throws {
+        let fixture = try await fixture(nested: true)
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let model = fixture.model
+        let folder = URL(filePath: fixture.record.workingDirectory)
+        let worktree = try #require(model.displayedWorktree)
+        #expect(worktree.subdirectory == "Packages/A")
+        let root = worktree.directory
+        try "edited\n".write(to: root.appending(path: "file"), atomically: true, encoding: .utf8)
+        await model.files.attach(fixture.record)
+        #expect(model.files.worktree == nil)
+        await model.attachSessionFiles()
+        #expect(model.files.worktree == worktree)
+        #expect(model.files.root?.path == ScopedFileAccess(roots: [folder]).roots.first?.path)
+        #expect(model.files.hasNoChanges && model.canMerge)
+        model.toggleReview()
+        let review = try #require(model.review)
+        await review.refresh()
+        await review.loadSelection()
+        #expect(review.changes.map(\.path) == ["file"])
+        #expect(review.document?.old == "initial\n" && review.document?.new == "edited\n")
+        #expect(review.quotePath("file") == "../../file")
+        try "changed\n".write(to: folder.appending(path: "file.swift"), atomically: true, encoding: .utf8)
+        await review.refresh()
+        #expect(review.changes.filter { review.isOutside($0) }.map(\.path) == ["file"])
+        #expect(review.quotePath("Packages/A/file.swift") == "file.swift")
+        await model.requestMerge()
+        let first = try #require(model.merge)
+        #expect(first.outsidePaths == ["file"])
+        #expect(first.paths == ["Packages/A/file.swift", "file"])
+        first.message = "Update package"
+        // A different file, even at the same count, requires a new confirmation.
+        try await shell("git restore file && echo dependency > Package.resolved", in: root)
+        await model.confirmMerge(first)
+        #expect(first.failure != nil && model.merge === first)
+        #expect(!FileManager.default.fileExists(atPath: fixture.repo.appending(path: "Package.resolved").path))
+        await model.requestMerge()
+        let second = try #require(model.merge)
+        #expect(second.outsidePaths == ["Package.resolved"])
+        second.message = "Update package"
+        await model.confirmMerge(second)
+        #expect(model.merge == nil && second.failure == nil)
+        #expect(
+            try String(contentsOf: fixture.repo.appending(path: "Package.resolved"), encoding: .utf8) == "dependency\n"
+        )
+        #expect(
+            try String(contentsOf: fixture.repo.appending(path: "Packages/A/file.swift"), encoding: .utf8)
+                == "changed\n"
+        )
+        model.close()
+        await model.sessions.closeAll()
+    }
+
     @Test func mergeShowsTheSessionReadOnlyAndClosesTheSheets() async throws {
         let fixture = try await fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
@@ -82,7 +143,7 @@ import Testing
         await model.requestMerge()
         let request = try #require(model.merge)
         #expect(request.title == "Merge into main")
-        #expect(request.check == .ready(baseBranch: "main", files: 1, commits: 0))
+        #expect(request.check == .ready(baseBranch: "main", files: 1, commits: 0, paths: ["greeting"]))
         #expect(request.message == "Add a greeting" && request.canMerge && !request.isBlocked)
         request.message = "  \n"
         #expect(!request.canMerge)
@@ -123,7 +184,9 @@ import Testing
         try await shell("git commit -qam Base", in: fixture.repo)
         await model.requestMerge()
         let request = try #require(model.merge)
-        #expect(request !== blocked && request.check == .ready(baseBranch: "main", files: 1, commits: 0))
+        #expect(
+            request !== blocked && request.check == .ready(baseBranch: "main", files: 1, commits: 0, paths: ["file"])
+        )
         request.message = "Conflicting"
         await model.confirmMerge(request)
         #expect(model.merge === request && !request.isMerging)
@@ -156,11 +219,8 @@ import Testing
         }
         await model.requestDiscard(fixture.record)
         let pending = try #require(model.pendingDiscard)
-        #expect(pending.mergedInto == "main")
-        #expect(
-            pending.message
-                == "Its changes are already merged into main. The leftover worktree and its branch will be removed."
-        )
+        #expect(pending.message.contains("0 uncommitted files"))
+        #expect(!pending.message.contains("1 commit"))
 
         try await shell("git worktree unlock '\(path)'", in: fixture.repo)
         model.alertMessage = nil
@@ -171,6 +231,47 @@ import Testing
             Issue.record("Discard replaced the merge.")
             return
         }
+        #expect(try await model.sessions.deleteSummary(fixture.record) == .merged)
+    }
+
+    @Test func bothConfirmationsWarnAboutWorkCreatedDuringTheFinalCommit() async throws {
+        let fixture = try await fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let model = fixture.model
+        let record = fixture.record
+        let root = URL(filePath: record.workingDirectory)
+        try await shell("echo updated > file", in: root)
+        let hook = fixture.repo.appending(path: ".git/hooks/pre-commit")
+        try "#!/bin/sh\necho late > '\(root.path)/late'\n".write(to: hook, atomically: true, encoding: .utf8)
+        try await shell("chmod +x .git/hooks/pre-commit && git config core.hooksPath .git/hooks", in: fixture.repo)
+        await model.requestMerge()
+        let request = try #require(model.merge)
+        request.message = "Update"
+        await model.confirmMerge(request)
+        #expect(model.leftoverWorktrees == [record.id])
+        model.alertMessage = nil
+
+        func checkWarnings(_ expected: String) async throws {
+            await model.requestDiscard(record)
+            let discard = try #require(model.pendingDiscard)
+            model.pendingDiscard = nil
+            await model.requestDelete(record)
+            let delete = try #require(model.pendingDelete)
+            model.pendingDelete = nil
+            #expect(delete.summary == .worktree(discard.summary))
+            #expect(discard.summary?.commits == nil)
+            for message in [discard.message, delete.message] {
+                #expect(message.contains(expected))
+                #expect(message.contains("will be deleted"))
+                #expect(message.contains("commits outside the merge will be lost"))
+                #expect(!message.contains("already merged"))
+                #expect(!message.contains("1 commit") && !message.contains("2 commits"))
+            }
+        }
+        try await checkWarnings("1 uncommitted file")
+        try await shell("git add late && git -c core.hooksPath=/dev/null commit -qm Late", in: root)
+        try await checkWarnings("0 uncommitted files")
+        #expect(try String(contentsOf: root.appending(path: "late"), encoding: .utf8) == "late\n")
     }
 
     @Test func theSummaryCountsFilesAndCommits() {

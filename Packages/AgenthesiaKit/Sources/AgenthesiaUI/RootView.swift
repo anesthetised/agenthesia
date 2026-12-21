@@ -145,7 +145,7 @@ public struct RootView: View {
         // A session started from the draft that fails or is cancelled returns its draft (ADR-0040).
         .task(id: model.abandonedStart?.id) { await model.returnToDraft() }
         .onChange(of: model.target) { target = model.target }
-        .task(id: model.filesSession?.id) { await model.files.attach(model.filesSession) }
+        .task(id: model.filesSession?.id) { await model.attachSessionFiles() }
         .onChange(of: model.displayed?.fileRevision) { model.files.invalidate() }
         .onChange(of: model.displayed?.session.id) {
             model.closeFind(); showingQuickOpen = false; fileQuery = ""

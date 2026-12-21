@@ -257,9 +257,11 @@ missing base branch, a base branch that does not contain `baseRevision` yet (`gi
 started from a fetched upstream the user has not pulled; ADR-0047), a checkout on another branch, with tracked changes or with a merge, cherry-pick,
 revert or rebase in progress, a worktree that is missing, off its branch or has unresolved conflicts, and
 nothing to merge; otherwise it counts files changed from the merge base and the session's commits.
-`SessionWorkspace.merge` repeats the check, commits uncommitted work in the worktree (no hooks at all,
-unsigned, squashed away), runs `git merge --squash` and `git commit -F` in the checkout, and returns the new
-commit. The final commit gets the login shell's environment
+`SessionWorkspace.mergeWithTip` repeats the check, commits uncommitted work in the worktree (without
+hooks or signing), then squashes the checked tip. The staged destination paths must be a subset of the
+confirmed paths, including when a rename on the base redirects a change. Otherwise the checkout is restored.
+The result includes the new commit and the tip that was merged. Cleanup checks the tip again and uses
+non-forced worktree removal to preserve new work. The final commit gets the login shell's environment
 (`ShellEnvironment`, as for agents), so hooks and signing find their tools when the app was opened from the
 Dock. A conflict, a refused squash, a rejecting hook or an empty squash runs `git reset --merge`, which
 restores the checkout and removes `SQUASH_MSG`; if that reset fails as well, the failure says so.
@@ -272,7 +274,9 @@ conflict. Then the owners end first, because closing may still record events and
 the last one, `worktreeRemoved(.merged(commit:into:))` is appended, and the worktree and branch are
 removed. A failed history write after the commit is reported with the commit and keeps the worktree. A
 failed removal is reported after the sheets close, the merge stays recorded, and *Discard Worktree…*
-finishes the removal without replacing the outcome; its confirmation says that nothing of it is lost. Quit waits for a running merge. The sheet's default message is the
+finishes the removal without replacing the outcome. Both Discard and Delete check for a remaining
+worktree and warn about unmerged changes. The squash records no source tip for a later commit count.
+Quit waits for a running merge. The sheet's default message is the
 agent's session title, or the first line of the first prompt.
 
 `AgenthesiaUI` owns presentation and window integration. Its shared `TranscriptTableController` uses
@@ -574,7 +578,9 @@ append-only in the schema itself (`event_no_delete`); migration `v8-session-dele
 events of a session listed in `session_deletion`, which `PersistenceStore.deleteSession` fills and empties inside its
 one transaction (mark, delete the events, which hold the queue too, delete the record, unmark). `event` is the only
 table that references a session, and a test lists the foreign keys so a new one cannot be forgotten.
-`SessionManager.delete` refuses a live or starting session (`DeleteError.live`) and one being merged, discarded or
+A missing checkout can leave a session branch. The confirmation names that branch and its commit count
+when available. Delete repeats the summary under the session's deletion reservation and rejects a changed summary.
+`SessionManager.delete` refuses a live or starting session (`DeleteError.live`) and one being merged, pushed, discarded or
 deleted (`busy`); it removes the files first and deletes nothing when that fails: a worktree Agenthesia created goes
 through `SessionWorkspace.remove` (ADR-0032's checks; skipped when it is already gone after a discard or merge, or
 when neither it nor the project exists), and the folder of a session without a project goes to the Trash
@@ -807,7 +813,13 @@ ends the review. `RootView` owns the shared merge sheet.
 
 `SessionWorkspace.review` compares the working tree with `merge-base refs/heads/<baseBranch> HEAD`
 ([ADR-0032](adr/0032-worktree-merge-and-discard.md)), including staged, unstaged and nonignored untracked files.
-It retains rename sources, scopes paths to the selected directory and fails explicitly for a missing named branch.
+It retains rename sources and fails explicitly for a missing named branch. For a managed nested worktree,
+`SessionWindowModel.attachSessionFiles` resolves the project independently of sidebar refresh. Git detection,
+the watcher, review and leftover cleanup use the managed worktree root even when the session folder moves.
+Review groups outside paths separately. Browsing, Changed and agent
+access keep their own roots. Ask Agent translates paths back to the working folder. The merge sheet uses the same
+Git path comparison, including both endpoints of renames. Merge checks the accepted path set before staging and
+against the resulting immutable commit, then squashes that commit by SHA.
 With no base branch (including project-folder sessions) or while that branch lacks the starting commit
 ([ADR-0047](adr/0047-worktrees-from-the-fetched-upstream.md)), it uses `baseRevision`, falling back to HEAD for
 legacy sessions with neither. `SessionReview.refresh` computes optional `SessionWorkspace.changeStats` against
@@ -829,9 +841,12 @@ rendered off the main actor in 0.16–0.4 s, displayed in 30–50 ms and laid ou
 (`ReviewDiffTests` on a loaded machine).
 
 `SessionWindowModel` keeps `ViewedMarks` per session in memory, outside the event log and merge eligibility.
-`toggleViewed` records a path's status, size and modification time (`lstat` semantics).
-`markSelectedViewedAndAdvance` uses `nextUnviewed`. Refresh reads marked paths' fingerprints off the main actor
-and `keep(matching:)` drops missing or changed entries.
+`toggleViewed` records status, size and modification time. A held selection, a pending replacement render or a
+different fingerprint at mark time prevents marking the unseen revision and advancing.
+`markSelectedViewedAndAdvance` requires the rendered diff or displayed preview error for the selected path
+before using `nextUnviewed`. A failed preview retains its file fingerprint for the same check as a diff.
+Refresh reads marked paths' fingerprints off the main actor. `keep(matching:from:)` drops missing or
+changed entries only for the marks that were checked.
 
 `SessionWindowModel.askAgent()` reads the selection through its weak `reviewDiff` reference.
 `DiffTextView.lines(in:lineStarts:)` maps the UTF-16 range to whole lines. `DiffQuote.make` uses parsed line
@@ -855,14 +870,23 @@ merge, a remote that moved (rejected, nothing undone), no or a local upstream, a
 (`SessionWorkspace.remoteUpstream`, from ADR-0047's `upstream(of:in:)`) and `gh auth status` succeeding through
 `/usr/bin/env gh` with the login-shell environment (`gitHubCLIIsSignedIn`, a positive answer kept for the launch).
 `openPullRequest` refuses a busy session (`canBeginMerge`), marks it in `pushingIDs` (merge and discard refuse it
-meanwhile), commits the uncommitted changes (`commitUncommittedChanges`, `--no-verify`), pushes with `pushBranch`
-(`git push -u`, sharing the base push's output file, `GIT_TERMINAL_PROMPT=0` and 2-minute stop) and runs `gh pr create`
+meanwhile), commits the uncommitted changes (`commitUncommittedChanges`, `--no-verify`), pushes without
+prompting or forcing (two-minute timeout) and runs `gh pr create`
 (`GH_PROMPT_DISABLED`), reading the number from the URL it prints. The result is appended as its own event kind,
 `session.pullRequestOpened` with `PullRequest(url, number)`, through the session's log (`SessionManager.append`), which
 shows it in a live controller at once; builds that do not know the kind skip it, which a new `SessionEvent` case would not allow.
 `TranscriptState.pullRequest` replays it with a notice. `PullRequestFlow` (UI) hosts the sheet and rechecks the target
 or, with a pull request, `hasUnpushedWork` for Push, keyed on the session, the file index, the status and the pull
 request. The discard summary names the branch's remote upstream. Tests use a local bare remote and a fake `gh`.
+
+For a nested session, `SessionManager.publishCheck` compares the whole worktree and outgoing history with
+the local remote-tracking ref for the base (Create) or session branch (Push). It does not fetch. Git lists
+both sides of renames and files reverted in later commits. The destination and byte-exact outside paths are
+checked before committing and again against the resulting commit. The session branch must track its own
+name on subsequent pushes. Immediately before a nested push, `git ls-remote` checks the base or session ref
+at the single push destination against the tracking ref used for the calculation. An outdated tracking ref
+stops publication. Only the checked commit is pushed to the session branch. Create then sets tracking
+explicitly. A late change can leave a local commit for the next attempt.
 
 Sessions in a Git project's own folder ([ADR-0043](adr/0043-sessions-in-the-project-folder.md), see *folder
 sessions* above) have no worktree, so `removableWorktree` fails for them and neither Push nor Open Pull Request… is
@@ -898,7 +922,8 @@ with the work ([ADR-0039](adr/0039-t3-style-window-layout.md), amendment). `Plan
 `PlanProgress` (Core, pure) counts the completed entries and picks the first in progress, reduced to one line like a
 sidebar reason; the working line and the Working row's reason read it. `TranscriptState` clears `plan` when a turn
 starts, so the plan is always the current or the last turn's. The Changes section reads `SessionFiles.changeStats`;
-`SessionFiles.hasNoChanges` gates [Merge](behavior/merge.md) across the inspector, menu and review. `WatchErrorNotice` shows
+A nested worktree always asks Git about [Merge](behavior/merge.md) because siblings may have changed.
+At the worktree root `SessionFiles.hasNoChanges` gates the command. `WatchErrorNotice` shows
 with `SessionFiles.watchError`. The Workspace block's Show in Finder and Open in Editor go through `EditorHandoff`
 with an empty path, and the Agent section's Context and Cost come from `ContextUsage`.
 

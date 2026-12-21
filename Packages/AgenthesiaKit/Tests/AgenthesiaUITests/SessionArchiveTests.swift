@@ -231,6 +231,11 @@ import Testing
         let end = "Its history will be deleted. This cannot be undone."
         #expect(SessionWindowModel.PendingDelete(session: record, summary: .history).title == "Delete “New Session”?")
         #expect(message(.history) == end)
+        #expect(
+            message(.branch(name: "agenthesia/fix", commits: 1))
+                == "The session branch agenthesia/fix with 1 commit will be deleted. \(end)"
+        )
+        #expect(message(.branch(name: "agenthesia/fix", commits: nil)).contains("Git could not count"))
         #expect(message(.merged) == "This session was merged. \(end)")
         #expect(message(.discarded) == "This session was discarded. \(end)")
         #expect(
@@ -238,9 +243,9 @@ import Testing
                 == "This session still has a worktree with 1 uncommitted file and 3 commits on agenthesia/fix; they "
                 + "will be deleted. \(end)"
         )
-        #expect(
-            message(.worktree(nil)) == "This session still has a worktree; it and its branch will be deleted. \(end)"
-        )
+        let warning = "You may lose uncommitted files and unmerged commits."
+        #expect(message(.worktree(nil)).hasSuffix("\(warning) \(end)"))
+        #expect(SessionWindowModel.PendingDiscard(session: record, summary: nil).message.contains(warning))
         #expect(
             message(.folder(name: "plan-a-trip-1a2b3c4d", files: 2))
                 == "Its folder “plan-a-trip-1a2b3c4d” with 2 files will be moved to the Trash. \(end)"

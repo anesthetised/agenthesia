@@ -8,12 +8,22 @@ import Persistence
     let session: SessionRecord
     /// Nil while Git is being asked.
     var check: SessionManager.MergeCheck?
+    let subdirectory: String?
+    var paths: [String]? {
+        guard case .ready(_, _, _, let paths, _) = check else { return nil }
+        return paths
+    }
+    var outsidePaths: [String] {
+        guard let subdirectory, let paths else { return [] }
+        return paths.filter { !$0.hasPrefix(subdirectory + "/") }
+    }
     var message: String
     var isMerging = false
     var failure: SessionManager.MergeError?
     var id: UUID { session.id }
 
-    init(session: SessionRecord, message: String) {
+    init(session: SessionRecord, message: String, subdirectory: String? = nil) {
+        self.subdirectory = subdirectory
         self.session = session
         self.message = message
     }
@@ -24,7 +34,7 @@ import Persistence
 
     /// The merge pushes the base branch: it has a remote upstream and the remembered choice is on (ADR-0045).
     var pushes: Bool {
-        guard case .ready(_, _, _, _?) = check else { return false }
+        guard case .ready(_, _, _, _, _?) = check else { return false }
         return UserDefaults.standard.bool(forKey: Self.pushDefaultsKey)
     }
 

@@ -898,8 +898,16 @@ import Testing
     @Test func aReplyWhileScrolledUpShowsTheCapsuleAndTheJumpFollowsTheEndAgain() async throws {
         let fixture = try Fixture()
         let model = fixture.model
-        let (first, _) = try await twoSessions(fixture)
-        model.show(first)
+        // Finish the first turn before mounting the table. The prompt alone is tall enough to scroll,
+        // and a late frame of its reply would look like a new response after scrolling up.
+        let mock = try fixture.mock()
+        let agent = try #require(model.record(for: mock))
+        let owner = fixture.sessions.start(directory: fixture.directory, agent: agent)
+        await owner.startup?.value
+        let controller = try #require(owner.controller)
+        let long = (1...60).map { "Paragraph \($0)." }.joined(separator: "\n\n")
+        try await controller.send([.text(.init(text: long))])
+        model.show(owner)
         _ = NSApplication.shared
         let view = NSHostingView(rootView: RootView(model: model))
         let window = OffscreenWindow(size: .init(width: 1000, height: 700), drivesDisplayLink: true)
@@ -917,10 +925,7 @@ import Testing
             guard let table = table(), let clip = table.enclosingScrollView?.contentView else { return false }
             return TranscriptTableController.followsBottom(documentHeight: table.frame.height, visibleRect: clip.bounds)
         }
-        let controller = try #require(first.controller)
-        let long = (1...60).map { "Paragraph \($0)." }.joined(separator: "\n\n")
-        try await controller.submit([.text(.init(text: long))])
-        try await waitUntil { controller.status == .idle && table().map { $0.frame.height > 900 } == true && atEnd() }
+        try await waitUntil { (table()?.frame.height ?? 0) > window.frame.height && atEnd() }
         #expect(model.endPosition == .following && !model.canJumpToLatest)
 
         // Scrolling up alone leaves the capsule out; the reader may still jump.
@@ -928,7 +933,8 @@ import Testing
         NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
-        try await waitUntil { model.endPosition == .scrolledUp }
+        try await waitUntil { model.endPosition != .following }
+        #expect(model.endPosition == .scrolledUp)
         #expect(model.canJumpToLatest)
 
         // A reply puts the capsule up, and the jump, as ⌥⌘↓ and the capsule's click ask for it, follows the end.
@@ -1328,14 +1334,17 @@ import Testing
         let attention = SessionAttention(sessions: fixture.sessions, sink: sink)
         defer { withExtendedLifetime(attention) {} }
         try await waitUntil { sink.notices.count == 1 }
-        let target = WindowTarget.session(try #require(failed.sessionID))
+        let notice = try #require(sink.notices.values.first)
+        #expect(notice.kind == .failure && notice.sessionID == failed.sessionID)
+        let badgeBeforeOpening = sink.badge
+        let target = WindowTarget.session(notice.sessionID)
         let other = SessionWindowModel(sessions: fixture.sessions)
         await other.activate(target, isBlank: true, windowCount: 1) { _ in Issue.record("Opened a second window") }
         #expect(other.history.isEmpty && other.abandonedStart === failed && other.draft == draft)
         #expect(other.shownSessionID(appearsActive: false) == nil)
         fixture.sessions.setShown(other.shownSessionID(appearsActive: true), in: other)
         try await waitUntil { sink.notices.isEmpty }
-        #expect(sink.badge == 1)
+        #expect(sink.badge == badgeBeforeOpening)
         other.close()
 
         try FileManager.default.removeItem(at: scenario)

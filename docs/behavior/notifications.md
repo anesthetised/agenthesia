@@ -13,8 +13,8 @@ notifications and the Dock still reflect those sessions ([ADR-0026](../adr/0026-
   `The agent finished its turn` only while Agenthesia is inactive. An active app shows the blue dot instead.
 - Showing or ending the session or resolving the request removes the notice. Leaving a session with an unanswered request
   makes it eligible again. A failure seen in the window stays quiet until the session fails anew.
-  Opening Retry in the active window also acknowledges a failed launch with a session ID. Its badge
-  remains until the failure is resolved.
+  Opening Retry in the active window acknowledges a failed launch with a session ID. This clears
+  the notification and leaves the Dock count unchanged.
 - Clicking the banner opens the session. A lone blank draft or [board](board.md) shows it in place. Otherwise
   its window comes forward or one opens. This never starts an agent
   ([ADR-0030](../adr/0030-notification-activation-and-identity.md)).
@@ -41,7 +41,7 @@ notifications and the Dock still reflect those sessions ([ADR-0026](../adr/0026-
 
 ## Changes
 
-- 2026-12-21, #445. Clear a failed launch's notification when its Retry form becomes active.
+- 2026-12-21, #445. Opening Retry clears the failure notification without changing the Dock count.
 
 - 2026-12-19, #376. Count failed sessions in the badge and suppress finished banners while active.
 - 2026-12-19, #445. Quit protects unsaved queue edits even when every turn has finished.

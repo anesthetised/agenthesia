@@ -48,6 +48,20 @@ public final class LiveSession {
     /// The draft a new session was started with (ADR-0040), held until it is submitted at the first idle state.
     /// It stays when startup fails or is cancelled, so the window can return it to the draft.
     public private(set) var initialPrompt: PromptDraft?
+    /// The editable first message and the selections that go with it. While startup can still fail, the
+    /// form belongs to this owner so a retry in any window is independent of that window's New Session.
+    @MainActor @Observable package final class LaunchDraft {
+        package var prompt = PromptDraft()
+        package var directory: URL?
+        package var agent: AgentCatalog.Choice?
+        package var config: [ACP.ConfigOptionID: ACP.ConfigValueID] = [:]
+        package var withoutProject = false
+        package var inProjectFolder = false
+        package var error: String?
+
+        package init() {}
+    }
+    package var initialDraft: LaunchDraft?
     /// Stop All can reach this owner before it has a session record or while it waits for sign-in.
     @ObservationIgnored private var pauseOnConnect = false
     /// The first prompt's images leave staging only after a successful connection.
@@ -476,6 +490,7 @@ public final class LiveSession {
             throw error
         }
         self.initialPrompt = nil
+        initialDraft = nil
         onInitialPromptSubmitted?()
         onInitialPromptSubmitted = nil
     }
@@ -493,7 +508,10 @@ public final class LiveSession {
     private func didEnd(_ reason: EndReason, message: String? = nil) async {
         if let ending { await ending.value; return }
         state = .ended(reason)
-        if let message { errorMessage = message }
+        if let message {
+            errorMessage = message
+            initialDraft?.error = message
+        }
         signIn = nil
         if let mcp, let controller { mcp.tokens.revoke(controller.session.id) }
         let task = Task {

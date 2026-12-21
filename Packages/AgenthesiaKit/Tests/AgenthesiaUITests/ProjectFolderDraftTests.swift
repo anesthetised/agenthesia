@@ -154,7 +154,7 @@ import Testing
         model.startDraft()
         let owner = try #require(model.owner)
         await owner.startup?.value
-        await model.returnToDraft()
+        model.prepareRetry()
         #expect(model.inDraft && model.draftInProjectFolder && model.draftError != nil)
         await fixture.remove()
     }

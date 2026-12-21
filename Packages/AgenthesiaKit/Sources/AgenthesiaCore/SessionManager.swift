@@ -171,7 +171,7 @@ public final class SessionManager {
     /// Whether the session has a worktree Agenthesia created and nothing blocks discarding or merging it now.
     /// Callers check the recorded outcome (`SessionLibrary.worktreeOutcomes`) themselves.
     public func canDiscard(_ session: SessionRecord, project: ProjectRecord?) -> Bool {
-        guard let project, !isOccupied(session.id) else { return false }
+        guard let project, !isOccupied(session.id), !hasLaunchDraft(session.id) else { return false }
         return worktree(of: session, project: project) != nil
     }
 
@@ -440,11 +440,16 @@ public final class SessionManager {
         )
     }
 
+    /// A failed launch can have a session ID before it has a record for a worktree outcome.
+    private func hasLaunchDraft(_ id: UUID) -> Bool {
+        owners.contains { $0.sessionID == id && $0.initialDraft != nil }
+    }
+
     /// The session's worktree and its recorded outcome. Only a merge whose removal failed leaves one behind.
     func removableWorktree(
         _ session: SessionRecord
     ) async throws -> (SessionWorkspace.Worktree, WorktreeOutcome?) {
-        guard let project = try await library.project(id: session.projectID),
+        guard !hasLaunchDraft(session.id), let project = try await library.project(id: session.projectID),
             let worktree = worktree(of: session, project: project)
         else { throw DiscardError.notRemovable }
         let outcome = try await library.worktreeOutcomes()[session.id]

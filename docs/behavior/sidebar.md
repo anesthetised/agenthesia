@@ -78,7 +78,8 @@ Each row is one line of title over one line of detail, with the status and time 
   ([ADR-0048](../adr/0048-sessions-without-a-project.md)) shows a dashed square (`square.dashed`) and `No project` as
   its project name, which search matches like any other.
 - **Title** — the session title (the agent's title, else the first line of the first prompt), or `New Session`
-  without one. One line, cut at its tail.
+  without one. If a launch fails before a record exists, use the first line of the unsent prompt. One line,
+  cut at its tail.
 - **Second line** — `project · reason`; the project alone without a reason, the reason alone without a project. It
   never wraps: when it does not fit, the project shrinks first, down to 40 % of the line, then the reason is cut at its
   tail.
@@ -109,6 +110,7 @@ The reason follows the status, so it never contradicts the symbol (`SidebarReaso
 | Running a turn the user did not send (ADR-0049) | the transcript's label of its prompt, e.g. `From <title> · <agent>` or `Delegated task` ([transcript](transcript.md#prompts-the-user-did-not-send)) |
 | Running, a plan entry in progress | the entry's text, one line, at most 120 characters ([inspector](inspector.md#plan)) |
 | Running | none |
+| Turn ended, queue held by an edit and not paused | `Queue waiting for edit` |
 | Done, turn ended with `refusal` | `Refused` |
 | Done, turn ended with `max_tokens` or `max_turn_requests` | `Hit a limit` |
 | Done, any other end | `Finished` |
@@ -173,7 +175,9 @@ Right-click on a row:
   Absent for a starting session that has no identity yet.
 - `Settle Session` settles the row's own session, whichever session the window shows: a live session's agent stops
   first, then the session moves to Settled. On a live row it is enabled for an idle, done or failed session; disabled
-  while a turn runs (starting, running, stopping) or a permission or form waits. A saved row in the list settles at
+  while a turn runs (starting, running, stopping) or a permission or form waits. A failed launch with an unsent
+  message offers [Retry and Discard](session-start.md#failed-or-cancelled-start) in its form and cannot be settled.
+  A saved row in the list settles at
   once. On hover a row in the list or on the Working shelf shows a small borderless `✓ Settle` button in place of its
   time (the shelf time on Working) when it can settle, faded in over 0.12 s (at once under Reduce Motion); the same
   action is an accessibility action of the row. Settle Session in the Session menu keeps its own rules (below).
@@ -225,6 +229,8 @@ their next refresh, and a finished deletion triggers one in every window.
 
 - 2026-12-21, #446. Warn about a remaining branch and recheck the deletion summary.
 - 2026-12-21, #444. Keep the requested operation’s title current.
+- 2026-12-19, #445. Keep a failed launch selectable by its first prompt until retry or discard.
+- 2026-12-19, #445. Show which session is waiting for a queued message to be saved or cancelled.
 - 2026-12-12, #383: Delete names the image attachment folder when it goes to the Trash.
 
 - 2026-12-12, #423: a row appears immediately on arrival in either list. The Working header appears with its first row.

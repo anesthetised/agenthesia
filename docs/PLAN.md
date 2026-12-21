@@ -62,6 +62,16 @@ CI builds with Xcode 27.2 on the `xcode-27` image only, and the app requires mac
 
 ## Next steps
 
+**#445 (queue edits and launch recovery).** MockAgent and window model tests cover navigation, held
+messages, concurrent saves, cancellation in two windows and a second draft with implicit defaults.
+Two-window tests cover both ways to settle and a dirty edit after Merge or Discard opens. A recording sink checks
+that opening Retry clears the failed session's notification and leaves the Dock count unchanged. Hosted tests cover
+the launch form, attachment paste and drop after the last agent is removed, an early Continue failure,
+and a second window reconnecting with an edit held. In an isolated build with MockAgent, scripted
+light and dark checks interrupted the process while editing and copied the unsaved text. Continue restored
+the edit with a paused queue in light mode. Cancel Edit left the saved queue intact in dark mode.
+The window dismissal warning appeared. Quit across multiple windows and VoiceOver still need live checks.
+
 **#446 (review and merge).** A temporary nested Git fixture with MockAgent covers outside-only changes,
 mixed paths, refusal after a same-count replacement and the final squash. Selected-text tests cover a held
 diff, the render interval and a file removed from the index. Tests cover binary replacements, marks made
@@ -125,6 +135,12 @@ observers rather than test code; in the core group alone it was 17% busy. The ho
 127–155 s on CI). Not changed and left for the structural decision: fixed settle sleeps and yield counts in hosted
 views, "sleep then reset a counter" FSEvents fixtures, "sleep, then cancel the turn" orderings in the ACP tests, and
 elapsed-time upper bounds. Open: the structural option (owner's decision) and several consecutive green CI runs.
+
+**#450 (scrolling during a reply).** CI run 50694919657 timed out waiting for `scrolledUp`. The log did not
+show the actual position. Locally, delaying the first reply's last frame by 400 ms let the test scroll away
+from the long prompt before the table showed the full reply. Its arrival changed the position to `newBelow`
+before the next prompt. The test now opens one completed MockAgent turn and streams the next after scrolling.
+It passed with the same delay. The delay and diagnostics were removed. The app and time limit are unchanged.
 
 **#440 (native sidebar selection test).** In two of six hosted runs, the Settled table had both rows and the
 model already selected the right session, but AppKit applied the selection by the next 100 ms sample. Loading

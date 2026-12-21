@@ -51,7 +51,9 @@ public struct RootView: View {
                     if model.showingBoard {
                         SessionBoard(model: model)
                     } else if model.inDraft {
-                        SessionDraftView(model: model).transition(DraftSendTransition())
+                        SessionDraftView(model: model)
+                            .id(ObjectIdentifier(model.draftForm))
+                            .transition(DraftSendTransition())
                     } else if model.isLoadingHistory {
                         ProgressView("Loading history…").frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let session = model.displayed {
@@ -60,17 +62,29 @@ public struct RootView: View {
                         GeometryReader { geometry in startingColumn(held, size: geometry.size) }
                     } else if model.owner?.isStarting == true {
                         ContentUnavailableView("Starting session…", systemImage: "bubble.left.and.bubble.right")
+                    } else if let edit = QueueEditRecovery(model: model, saving: submitting),
+                        let card = ContinueCard.State(
+                            status: model.owner?.state == .ended(.closed) ? .closed : .failed,
+                            isMerging: false,
+                            outcome: nil,
+                            canContinue: false
+                        )
+                    {
+                        // Continue ended before it could load a controller for the saved session.
+                        ContinueCard(state: card, edit: edit, onContinue: {})
+                            .frame(maxWidth: TranscriptColumn.maxWidth).padding()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     } else {
                         SessionBoard(model: model)
                     }
                 }
-                if model.restored == nil, let diagnostic = model.owner?.diagnostic {
+                if !model.inDraft, model.restored == nil, let diagnostic = model.owner?.diagnostic {
                     Text(diagnostic).font(.caption).foregroundStyle(.secondary).padding(8)
                 }
                 // Composer errors show above the composer card while it is displayed.
                 let composerShown = model.displayed != nil && model.signIn == nil
                 if let error = (composerShown ? nil : model.errorMessage)
-                    ?? (model.restored == nil ? model.owner?.errorMessage : nil)
+                    ?? (!model.inDraft && model.restored == nil ? model.owner?.errorMessage : nil)
                 {
                     FailureBanner(error, offering: failureActions, perform: perform).padding()
                 }
@@ -127,7 +141,9 @@ public struct RootView: View {
         .onOpenURL { open($0) }
         .handlesExternalEvents(preferring: [], allowing: ["*"])
         // A session in front of the user needs no notification (ADR-0026).
-        .onChange(of: shownSessionID, initial: true) { model.sessions.setShown(shownSessionID, in: model) }
+        .onChange(of: model.shownSessionID(appearsActive: appearsActive), initial: true) { _, id in
+            model.sessions.setShown(id, in: model)
+        }
         // Nor does it pass through done when its turn ends.
         .onChange(of: watchedOwner.map(ObjectIdentifier.init), initial: true) { model.watch(watchedOwner) }
         .onAppear {
@@ -142,8 +158,15 @@ public struct RootView: View {
             await model.restore(target)
             target = model.target
         }
-        // A session started from the draft that fails or is cancelled returns its draft (ADR-0040).
-        .task(id: model.abandonedStart?.id) { await model.returnToDraft() }
+        .onChange(of: model.abandonedStart?.id, initial: true) { model.prepareRetry() }
+        // Another window retried or discarded the failed attempt this window was showing.
+        .onChange(of: model.owner?.initialDraft == nil) {
+            guard let owner = model.owner, owner.initialDraft == nil, owner.initialPrompt != nil,
+                case .ended = owner.state, !model.showingSetup, model.restored == nil
+            else { return }
+            model.owner = nil
+            model.showingSetup = true
+        }
         .onChange(of: model.target) { target = model.target }
         .task(id: model.filesSession?.id) { await model.attachSessionFiles() }
         .onChange(of: model.displayed?.fileRevision) { model.files.invalidate() }
@@ -151,8 +174,13 @@ public struct RootView: View {
             model.closeFind(); showingQuickOpen = false; fileQuery = ""
             model.review = nil; model.showingReview = false
         }
-        // An open queue edit holds its session's queue; a sent one becomes a draft (#390).
-        .onChange(of: model.queueEdit, initial: true) { model.settleQueueEdit() }
+        .onChange(of: model.queueEdits, initial: true) { model.settleQueueEdit() }
+        .dismissalConfirmationDialog("Discard unsaved queue edits?", shouldPresent: model.hasUnsavedQueueEdits) {
+            Button("Keep Editing", role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button("Discard Edits and Close", role: .destructive) {}
+        } message: {
+            Text("Closing this window discards your edits. The original queued messages may be sent.")
+        }
         .onChange(of: model.files.sessionID) {
             if model.review?.id != model.files.sessionID { model.review = nil }
         }
@@ -198,10 +226,6 @@ public struct RootView: View {
     }
 
     private var watchedOwner: LiveSession? { model.watchedOwner(appearsActive: appearsActive) }
-
-    private var shownSessionID: UUID? {
-        appearsActive && !model.showingSetup ? model.displayed?.session.id : nil
-    }
 
     private var filesMatchSession: Bool {
         model.files.root != nil && model.files.sessionID == model.displayed?.session.id
@@ -388,7 +412,7 @@ public struct RootView: View {
                     PromptQueue(
                         session: session,
                         editable: false,
-                        caption: "Queued · sent after Continue",
+                        caption: "Queue stays paused after Continue",
                         onEdit: { _ in },
                         onError: { _ in }
                     )
@@ -396,10 +420,12 @@ public struct RootView: View {
                 ContinueCard(
                     state: card,
                     settings: card.showsContinue ? ContinueCard.settingsLine(session.transcript.configOptions) : nil,
+                    edit: QueueEditRecovery(model: model, saving: submitting),
                     onContinue: model.continueRestored
                 )
             } else {
                 editorCard(session)
+                    .disabled(model.sessions.isDiscarding(session.session.id))
             }
         }
         .frame(maxWidth: TranscriptColumn.maxWidth)
@@ -422,8 +448,17 @@ public struct RootView: View {
                 )
             }
             if model.composer.editingQueueID != nil, form == nil {
+                let conflict = model.composer.conflicts(with: session.queuedPrompts)
+                if conflict {
+                    Text("Another window changed this message. Either choice allows the saved version to be sent.")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack {
-                    Text("Editing queued message · Return saves").font(.caption).foregroundStyle(.secondary)
+                    if conflict {
+                        Button("Keep as Draft") { model.composer.keepEditAsDraft(.changed) }.disabled(submitting)
+                    } else {
+                        Text("Editing queued message · Return saves").font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     // A Save in flight would write the cancelled text afterwards.
                     Button("Cancel Edit") { model.composer.finishEditing() }.disabled(submitting)
@@ -491,6 +526,9 @@ public struct RootView: View {
                 switch action {
                 case .stop: session.status == .stopping && session.queuePaused
                 case .next, .answer: form?.canAdvance != true
+                case .save:
+                    !hasDraft || submitting || session.isChangingConfig
+                        || model.composer.conflicts(with: session.queuedPrompts)
                 default: !hasDraft || submitting || session.isChangingConfig
                 }
             Menu("Send options", systemImage: "chevron.down") {
@@ -560,7 +598,8 @@ public struct RootView: View {
         guard model.restored == nil, !submitting, let owner = model.owner,
             let session = owner.controller, !session.isChangingConfig,
             [.idle, .running, .stopping].contains(session.status),
-            hasDraft || (intent != .whenReady && !session.queuedPrompts.isEmpty)
+            hasDraft || (intent != .whenReady && !session.queuedPrompts.isEmpty),
+            !model.composer.conflicts(with: session.queuedPrompts)
         else { return }
         let id = session.session.id
         let draft = model.composer

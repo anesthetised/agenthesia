@@ -522,7 +522,7 @@ private actor QueueGate {
             return try JSONDecoder().decode(QueuedPrompt.self, from: $0.event.payload)
         }
         #expect(additions == [first, second])
-        try await session.updateQueuedPrompt(first.id, text: "edited")
+        try await session.updateQueuedPrompt(first.id, replacing: first.text, text: "edited")
         try await session.moveQueuedPrompt(second.id, to: 0)
         let restored = try await SessionController.restore(id: session.session.id, store: store)
         #expect(restored.queuedPrompts.map(\.id) == [second.id, first.id])
@@ -533,7 +533,7 @@ private actor QueueGate {
         #expect(await connection.prompts.last == [.init(text: "second"), .init(text: "edited"), attachment])
         #expect(session.queuedPrompts.isEmpty)
         await #expect(throws: SessionController.SessionError.invalidState) {
-            try await session.updateQueuedPrompt(first.id, text: "too late")
+            try await session.updateQueuedPrompt(first.id, replacing: first.text, text: "too late")
         }
         session.publishTranscript()
         let messages = session.transcript.items.compactMap(\.message)
@@ -1009,7 +1009,7 @@ private actor QueueGate {
         let barrier = QueueGate()
         _ = session.log.run { await barrier.suspend() }
         let incoming = session.log.append([try SessionEvent.queueAppended(result)])
-        let edit = Task { try await session.updateQueuedPrompt(draft.id, text: "edited") }
+        let edit = Task { try await session.updateQueuedPrompt(draft.id, replacing: draft.text, text: "edited") }
         await barrier.waitUntilEntered()
         try await waitUntil { session.log.tail != incoming }
         let close = closing ? Task { await session.close() } : nil
@@ -1137,7 +1137,11 @@ private actor QueueGate {
             try await session.submit([.init(text: " ")])
         }
         await #expect(throws: SessionController.SessionError.emptyPrompt) {
-            try await session.updateQueuedPrompt(session.queuedPrompts[0].id, text: "")
+            try await session.updateQueuedPrompt(
+                session.queuedPrompts[0].id,
+                replacing: session.queuedPrompts[0].text,
+                text: ""
+            )
         }
         // A rejected edit leaves the log writable.
         try await session.removeQueuedPrompt(session.queuedPrompts[0].id)
@@ -1355,6 +1359,37 @@ private actor QueueGate {
         await session.close()
     }
 
+    @Test func aSaveWaitingBehindAnotherSaveChecksTheCommittedText() async throws {
+        let (session, connection, store, directory) = try await live()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await session.submit([.init(text: "start")])
+        await connection.waitForPrompts(1)
+        try await session.submit([.init(text: "original")])
+        let entry = try #require(session.queuedPrompts.first)
+        let gate = QueueGate()
+        session.appendEvents = { events, id in
+            await gate.suspend()
+            return try await store.append(events, to: id)
+        }
+        let first = Task { try await session.updateQueuedPrompt(entry.id, replacing: entry.text, text: "saved") }
+        await gate.waitUntilEntered()
+        var entered = false
+        let second = Task {
+            entered = true
+            try await session.updateQueuedPrompt(entry.id, replacing: entry.text, text: "stale")
+        }
+        try await waitUntil { entered }
+        #expect(session.queuedPrompts.first?.text == entry.text)
+        session.appendEvents = { try await store.append($0, to: $1) }
+        await gate.open()
+        try await first.value
+        await #expect(throws: SessionController.SessionError.queueEditConflict) { try await second.value }
+        #expect(session.queuedPrompts.first?.text == "saved")
+        try await session.updateQueuedPrompt(entry.id, replacing: "saved", text: "next")
+        #expect(session.queuedPrompts.first?.text == "next")
+        await session.close()
+    }
+
     @Test(arguments: [false, true]) func stopSupersedesEarlierOperationsWaitingBehindQueueCommit(
         resume: Bool
     ) async throws {
@@ -1374,7 +1409,9 @@ private actor QueueGate {
             }
             return try await store.append(events, to: id)
         }
-        let editing = Task { try await session.updateQueuedPrompt(session.queuedPrompts[0].id, text: "edited") }
+        let editing = Task {
+            try await session.updateQueuedPrompt(session.queuedPrompts[0].id, replacing: "queued", text: "edited")
+        }
         await gate.waitUntilEntered()
         var entered = false
         let operation = Task {

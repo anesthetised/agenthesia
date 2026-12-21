@@ -149,7 +149,7 @@ import Testing
         model.startDraft()
         let owner = try #require(model.owner)
         await owner.startup?.value
-        await model.returnToDraft()
+        model.prepareRetry()
         #expect(model.inDraft && model.draftWithoutProject && model.draftError != nil)
         // The executable was checked first, so no folder was made.
         #expect(!FileManager.default.fileExists(atPath: fixture.directory.appending(path: "scratch").path))
@@ -352,7 +352,7 @@ import Testing
         await fixture.remove()
     }
 
-    @Test func cancelSwitchingAndClosingReleaseTheHold() async throws {
+    @Test func switchingAwayFromAnUnchangedEditReleasesTheHold() async throws {
         let fixture = try Fixture()
         let model = fixture.model
         let (first, second) = try await twoSessions(fixture)
@@ -396,6 +396,313 @@ import Testing
         #expect(session.queueEdits == 0)
         try await waitUntil { session.queuedPrompts.isEmpty }
         await cancelling.remove()
+    }
+
+    @Test func settlingChecksOnlyTheAffectedSessionFromBothTheRowAndTheToolbar() async throws {
+        let fixture = try Fixture()
+        let (first, second) = try await twoSessions(fixture)
+        let editor = fixture.model
+        let other = SessionWindowModel(sessions: fixture.sessions)
+        let controller = try #require(first.controller)
+        editor.show(first)
+        editor.composer.edit(try #require(try await queue(["first draft"], in: first).first))
+        editor.composer.message.text = "keep this edit"
+        try await controller.stop()
+        try await waitUntil { controller.status == .idle }
+        editor.showBoard()
+        other.show(second)
+        try #require(other.canSettle(first))
+        await other.settle(first)
+        #expect(other.alertTitle == "Unsaved Queue Edit" && first.isLive)
+        other.alertMessage = nil
+        await other.endSession()
+        #expect(!second.isLive && other.alertMessage == nil)
+        other.show(first)
+        await other.toggleSettled()
+        #expect(other.alertMessage != nil && first.isLive)
+        editor.show(first)
+        #expect(editor.composer.message.text == "keep this edit")
+        editor.composer.finishEditing()
+        await other.endSession()
+        #expect(!first.isLive)
+        other.close()
+        await fixture.remove()
+    }
+
+    @Test func anotherWindowCannotFinishASessionWithAnUnsavedQueueEdit() async throws {
+        let fixture = try await MergeWindowTests().fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let model = fixture.model
+        let editor = SessionWindowModel(sessions: model.sessions)
+        editor.show(fixture.owner)
+        let controller = try #require(fixture.owner.controller)
+        let entry = try #require(try await queue(["original"], in: fixture.owner).first)
+        try await controller.stop()
+        try await waitUntil { controller.status == .idle }
+        try #require(controller.queuePaused && controller.queuedPrompts.first?.id == entry.id)
+        let file = URL(filePath: fixture.record.workingDirectory).appending(path: "file")
+        try "edited".write(to: file, atomically: true, encoding: .utf8)
+
+        // Both confirmations were prepared before the edit.
+        await model.requestMerge()
+        let merge = try #require(model.merge)
+        merge.message = "Update file"
+        try #require(merge.canMerge)
+        model.merge = nil
+        await model.requestDiscard(fixture.record)
+        let discard = try #require(model.pendingDiscard)
+        editor.composer.edit(entry)
+        editor.composer.message.text = "corrected"
+        editor.showBoard()
+        await model.confirmMerge(merge)
+        #expect(merge.failure?.localizedDescription.contains("queued message edit") == true)
+        await model.confirmDiscard(discard)
+        #expect(model.alertMessage?.contains("queued message edit") == true)
+        #expect(fixture.owner.isLive && model.outcomes.isEmpty && FileManager.default.fileExists(atPath: file.path))
+        await model.requestMerge()
+        await model.requestDiscard(fixture.record)
+        #expect(model.merge == nil && model.pendingDiscard == nil)
+
+        editor.show(fixture.owner)
+        #expect(editor.composer.message.text == "corrected")
+        await editor.saveQueueEdit(editor.composer, in: controller)
+        #expect(controller.queuedPrompts.first?.text == "corrected")
+        await model.requestDiscard(fixture.record)
+        #expect(model.pendingDiscard != nil)
+        editor.close()
+        model.close()
+        await model.sessions.closeAll()
+    }
+
+    @Test func changedEditsHoldTheirOwnQueuesOffscreenUntilSaveOrCancel() async throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let (first, second) = try await twoSessions(fixture)
+        let a = try #require(first.controller)
+        let b = try #require(second.controller)
+        _ = NSApplication.shared
+        let window = OffscreenWindow(size: .init(width: 1000, height: 700))
+        window.contentView = NSHostingView(rootView: RootView(model: model))
+        window.orderFront(nil)
+        defer { window.close() }
+
+        model.show(first)
+        let entry = try #require(try await queue(["original"], in: first).first)
+        model.composer.edit(entry)
+        model.composer.message.text = "corrected"
+        try await waitUntil { a.queueEdits == 1 }
+        try await endTurn(a)
+        #expect(model.hasUnsavedQueueEdits && model.reason(of: first) == "Queue waiting for edit")
+        model.show(second)
+        model.composer.edit(try #require(try await queue(["another"], in: second).first))
+        model.composer.message.text = "second edit"
+        try await waitUntil { b.queueEdits == 1 }
+        #expect(a.queueEdits == 1 && a.queuedPrompts.first?.id == entry.id)
+        model.showBoard()
+        try await endTurn(b)
+        #expect(model.hasUnsavedQueueEdits && b.queueEdits == 1 && b.queuedPrompts.count == 1)
+
+        model.show(first)
+        await model.saveQueueEdit(model.composer, in: a)
+        try await waitUntil { a.queueEdits == 0 && a.queuedPrompts.isEmpty }
+        #expect(a.transcript.items.compactMap(\.message).last { $0.localPromptID == entry.id }?.text == "corrected")
+        #expect(b.queueEdits == 1)
+        model.show(second)
+        model.composer.finishEditing()
+        try await waitUntil { b.queueEdits == 0 && b.queuedPrompts.isEmpty }
+        #expect(!model.hasUnsavedQueueEdits)
+        await fixture.remove()
+    }
+
+    @Test(arguments: [false, true])
+    func aDisconnectedQueueEditCanBeCopiedOrCancelledWithoutTheAgent(missingAgent: Bool) async throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let choice = try fixture.mock()
+        let mock = try #require(model.record(for: choice))
+        let executable = fixture.directory.appending(path: "mock")
+        try FileManager.default.createSymbolicLink(atPath: executable.path, withDestinationPath: mock.executable)
+        model.start(directory: fixture.directory, executable: executable.path, arguments: ["--reopen"])
+        let owner = try #require(model.owner)
+        await owner.startup?.value
+        let session = try #require(owner.controller)
+        let entry = try #require(try await queue(["original"], in: owner).first)
+        let previous = PromptDraft(text: "previous", attachments: [fixture.directory])
+        let text = "unsaved **literal**\nsecond line"
+        let other = SessionWindowModel(sessions: fixture.sessions)
+        defer { other.close() }
+        other.show(owner)
+        _ = NSApplication.shared
+        let window = OffscreenWindow(size: .init(width: 1000, height: 700))
+        window.contentView = NSHostingView(rootView: RootView(model: model))
+        window.orderFront(nil)
+        defer { window.close() }
+        model.composer.message = previous
+        model.composer.edit(entry)
+        model.composer.message.text = text
+        try await waitUntil { session.queueEdits == 1 }
+        #expect(QueueEditRecovery(model: model, saving: false) == nil)
+        if !missingAgent {
+            other.composer.edit(entry)
+            other.composer.message.text = "other window"
+            other.settleQueueEdit()
+            #expect(session.queueEdits == 2)
+        }
+        await owner.close()
+        await model.refresh()
+        let recovery = try #require(QueueEditRecovery(model: model, saving: false))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        recovery.copy(to: board)
+        #expect(board.string(forType: .string) == text && model.hasUnsavedQueueEdits)
+        model.showBoard()
+        recovery.cancel()
+        #expect(QueueEditRecovery(model: model, saving: false) == nil && model.hasUnsavedQueueEdits)
+        await model.showHistory(session.session)
+        #expect(QueueEditRecovery(model: model, saving: false)?.text == text)
+
+        if missingAgent {
+            // The new owner cannot even load a controller. The previous draft must still be recoverable.
+            try FileManager.default.removeItem(at: executable)
+            model.continueRestored()
+            await model.owner?.startup?.value
+            #expect(model.owner?.state == .ended(.failed) && model.displayed == nil)
+            let failed = try #require(QueueEditRecovery(model: model, saving: false))
+            #expect(failed.text == text)
+            failed.cancel()
+            #expect(model.composerDrafts[session.session.id]?.message == previous)
+            await model.endSession()
+            #expect(fixture.sessions.settledIDs.contains(session.session.id))
+        } else {
+            await other.refresh()
+            try #require(other.canContinue)
+            other.continueRestored()
+            await other.owner?.startup?.value
+            let resumed = try #require(other.displayed)
+            try #require(resumed.status == .idle && resumed !== session)
+            other.settleQueueEdit()
+            try await waitUntil { resumed.queueEdits == 2 }
+            #expect(resumed.queuedPrompts.first?.text == "original" && resumed.queuePaused)
+            #expect(other.composer.message.text == "other window" && other.composer.editingQueueID == entry.id)
+            let saved = try #require(QueueEditRecovery(model: model, saving: false))
+            saved.cancel()
+            try await waitUntil { resumed.queueEdits == 1 }
+            #expect(model.composer.message == previous && other.hasUnsavedQueueEdits)
+        }
+        #expect(!model.hasUnsavedQueueEdits && QueueEditRecovery(model: model, saving: false) == nil)
+        await fixture.remove()
+    }
+
+    @Test func closeAndQuitProtectOnlyUnsavedQueueEditsEvenWhileShowingTheDraft() async throws {
+        let fixture = try Fixture()
+        let (first, second) = try await twoSessions(fixture)
+        let controller = try #require(first.controller)
+        let entry = try #require(try await queue(["original"], in: first).first)
+        let other = SessionWindowModel(sessions: fixture.sessions)
+        other.show(first)
+        other.composer.edit(entry)
+        other.settleQueueEdit()
+        #expect(!other.hasUnsavedQueueEdits)
+        other.composer.message.text = "unsaved"
+        #expect(other.hasUnsavedQueueEdits && !fixture.model.hasUnsavedQueueEdits)
+        other.composer.message.text = entry.text
+        #expect(!other.hasUnsavedQueueEdits)
+        other.composer.message.text = "unsaved"
+        other.showingSetup = true
+        other.settleQueueEdit()
+        // Confirming a discard releases only the closing window's hold.
+        fixture.model.show(first)
+        fixture.model.composer.edit(entry)
+        fixture.model.composer.message.text = "another correction"
+        fixture.model.settleQueueEdit()
+        #expect(controller.queueEdits == 2 && fixture.model.hasUnsavedQueueEdits)
+        fixture.model.close()
+        #expect(!fixture.model.hasUnsavedQueueEdits && controller.queueEdits == 1)
+        try await endTurn(controller)
+        #expect(other.hasUnsavedQueueEdits && controller.queueEdits == 1)
+        let delegate = SessionApplicationDelegate()
+        delegate.sessions = fixture.sessions
+        delegate.confirmQuit = { active, edits in
+            #expect(active == 0 && edits)
+            return false
+        }
+        #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateCancel)
+        #expect(controller.queuedPrompts.first?.id == entry.id && controller.queueEdits == 1)
+        other.show(first)
+        #expect(other.composer.message.text == "unsaved")
+        other.show(second)
+        try await controller.removeQueuedPrompt(entry.id)
+        other.settleQueueEdit()
+        #expect(!other.hasUnsavedQueueEdits && controller.queueEdits == 0)
+        other.show(first)
+        #expect(other.composer.message.text == "unsaved" && other.composer.editLeftQueue == .removed)
+        other.close()
+        #expect(!SessionWindowModel.hasUnsavedQueueEdits(in: fixture.sessions))
+        await fixture.remove()
+    }
+
+    @Test func anotherWindowSavingWhileAwayPreservesBothCorrectionsUntilExplicitRecovery() async throws {
+        let fixture = try Fixture()
+        let (owner, _) = try await twoSessions(fixture)
+        let session = try #require(owner.controller)
+        let entry = try #require(try await queue(["original"], in: owner).first)
+        let model = fixture.model
+        let other = SessionWindowModel(sessions: fixture.sessions)
+        model.show(owner)
+        model.composer.message.text = "earlier draft"
+        model.composer.edit(entry)
+        model.composer.message.text = "my edit"
+        model.showBoard()
+        model.settleQueueEdit()
+        other.show(owner)
+        other.composer.edit(entry)
+        other.composer.message.text = "other edit"
+        other.settleQueueEdit()
+        await other.saveQueueEdit(other.composer, in: session)
+        other.settleQueueEdit()
+        other.close()
+        try await endTurn(session)
+        model.show(owner)
+        #expect(model.composer.conflicts(with: session.queuedPrompts))
+        await model.saveQueueEdit(model.composer, in: session)
+        model.settleQueueEdit()
+        #expect(model.composer.message.text == "my edit" && model.composer.editingQueueID == entry.id)
+        #expect(session.queueEdits == 1 && session.queuedPrompts.first?.text == "other edit")
+        model.composer.keepEditAsDraft(.changed)
+        model.settleQueueEdit()
+        #expect(model.composer.editLeftQueue == .changed && model.composer.message.text == "my edit\n\nearlier draft")
+        try await waitUntil { session.queuedPrompts.isEmpty }
+        #expect(
+            session.transcript.items.compactMap(\.message).last { $0.localPromptID == entry.id }?.text == "other edit"
+        )
+        await fixture.remove()
+    }
+
+    @Test func anIdleQuestionTakesPrecedenceOverTheQueueEditInTheSidebar() async throws {
+        let fixture = try Fixture()
+        let (owner, _) = try await twoSessions(fixture)
+        let session = try #require(owner.controller)
+        let entry = try #require(try await queue(["original"], in: owner).first)
+        fixture.model.show(owner)
+        fixture.model.composer.edit(entry)
+        fixture.model.settleQueueEdit()
+        try await endTurn(session)
+        #expect(fixture.model.reason(of: owner) == "Queue waiting for edit")
+        let id = try #require(session.session.agentSessionID)
+        let request = ACP.ElicitationRequest(
+            message: "Name",
+            mode: .form(.init(properties: ["name": .string(.init())])),
+            scope: .session(id, toolCallId: nil)
+        )
+        let asking = Task { await session.requestInput(request) }
+        try await waitUntil { !session.pendingInputs.isEmpty }
+        #expect(session.status == .idle && owner.activity == .needsInput)
+        #expect(fixture.model.reason(of: owner) == "Question")
+        let form = try #require(fixture.model.dockedInput(session))
+        #expect(form.decline())
+        _ = await asking.value
+        #expect(fixture.model.reason(of: owner) == "Queue waiting for edit")
+        await fixture.remove()
     }
 
     @Test func twoWindowsEditingTwoMessagesHoldTheQueueUntilBothFinish() async throws {
@@ -670,8 +977,16 @@ import Testing
     @Test func aReplyWhileScrolledUpShowsTheCapsuleAndTheJumpFollowsTheEndAgain() async throws {
         let fixture = try Fixture()
         let model = fixture.model
-        let (first, _) = try await twoSessions(fixture)
-        model.show(first)
+        // Finish the first turn before mounting the table. The prompt alone is tall enough to scroll,
+        // and a late frame of its reply would look like a new response after scrolling up.
+        let mock = try fixture.mock()
+        let agent = try #require(model.record(for: mock))
+        let owner = fixture.sessions.start(directory: fixture.directory, agent: agent)
+        await owner.startup?.value
+        let controller = try #require(owner.controller)
+        let long = (1...60).map { "Paragraph \($0)." }.joined(separator: "\n\n")
+        try await controller.send([.text(.init(text: long))])
+        model.show(owner)
         _ = NSApplication.shared
         let view = NSHostingView(rootView: RootView(model: model))
         let window = OffscreenWindow(size: .init(width: 1000, height: 700), drivesDisplayLink: true)
@@ -689,10 +1004,7 @@ import Testing
             guard let table = table(), let clip = table.enclosingScrollView?.contentView else { return false }
             return TranscriptTableController.followsBottom(documentHeight: table.frame.height, visibleRect: clip.bounds)
         }
-        let controller = try #require(first.controller)
-        let long = (1...60).map { "Paragraph \($0)." }.joined(separator: "\n\n")
-        try await controller.submit([.text(.init(text: long))])
-        try await waitUntil { controller.status == .idle && table().map { $0.frame.height > 900 } == true && atEnd() }
+        try await waitUntil { (table()?.frame.height ?? 0) > window.frame.height && atEnd() }
         #expect(model.endPosition == .following && !model.canJumpToLatest)
 
         // Scrolling up alone leaves the capsule out; the reader may still jump.
@@ -700,7 +1012,8 @@ import Testing
         NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
-        try await waitUntil { model.endPosition == .scrolledUp }
+        try await waitUntil { model.endPosition != .following }
+        #expect(model.endPosition == .scrolledUp)
         #expect(model.canJumpToLatest)
 
         // A reply puts the capsule up, and the jump, as ⌥⌘↓ and the capsule's click ask for it, follows the end.
@@ -845,7 +1158,7 @@ import Testing
         await cancelled.startup?.value
         #expect(model.signIn != nil)
         await model.endSession()
-        await model.returnToDraft()
+        model.prepareRetry()
         #expect(model.draft.attachments == [staged, original])
         #expect(try Data(contentsOf: staged) == png)
 
@@ -895,7 +1208,17 @@ import Testing
         await fixture.remove()
     }
 
-    @Test func aFailedStartReturnsTheDraftWithItsError() async throws {
+    @MainActor private final class FailureSink: AttentionSink {
+        var notices: [String: AttentionNotice] = [:]
+        var badge = 0
+
+        func requestAuthorization() async {}
+        func post(_ notice: AttentionNotice) { notices[notice.id] = notice }
+        func remove(ids: [String]) { for id in ids { notices[id] = nil } }
+        func setDock(badge: Int, live: Int) { self.badge = badge }
+    }
+
+    @Test func aFailedStartKeepsItsOwnEditableRowUntilDiscarded() async throws {
         let fixture = try Fixture()
         let model = fixture.model
         let draft = PromptDraft(text: "hello", attachments: [fixture.directory])
@@ -906,20 +1229,137 @@ import Testing
         let owner = try #require(model.owner)
         await owner.startup?.value
         #expect(model.abandonedStart === owner)
-        #expect(!model.inDraft)
-        await model.returnToDraft()
-        // The draft returns, with its heading and centered card.
-        #expect(model.inDraft && model.showingSetup && model.owner == nil)
+        model.prepareRetry()
+        #expect(model.inDraft && !model.showingSetup && model.owner === owner)
+        #expect(model.windowTitle == "Retry Session")
+        #expect(model.sidebarSelection == model.sidebar.rows.first?.id && model.sidebar.rows.first?.title == "hello")
+        #expect(!model.canEnd && !model.canSettle(owner) && model.toolbarSettle == nil)
         #expect(model.draft == draft)
         #expect(model.draftError?.contains("does-not-exist") == true)
         #expect(model.draftAgent == .custom(.init(executable: "/does-not-exist", arguments: [])))
-        // The session was not started, so the sidebar does not list it.
+        await model.discardFailedStart(owner)
+        #expect(model.showingSetup && model.owner == nil && model.draft.isEmpty)
         #expect(fixture.sessions.owners.isEmpty)
         #expect(model.abandonedStart == nil)
         await fixture.remove()
     }
 
-    @Test func retryAfterInitializeTimeoutSendsTheReturnedDraftOnce() async throws {
+    @Test(arguments: [false, true])
+    func aFailedStartReturnsItsOwnProjectAndAgentWithoutReplacingANewerDraft(inOtherWindow: Bool) async throws {
+        let fixture = try Fixture()
+        let gate = AsyncStream<Void>.makeStream()
+        fixture.sessions.environment = {
+            for await _ in gate.stream {}
+            return (ProcessInfo.processInfo.environment, nil)
+        }
+        defer { gate.continuation.finish() }
+        let model = inOtherWindow ? SessionWindowModel(sessions: fixture.sessions) : fixture.model
+        _ = NSApplication.shared
+        let window = OffscreenWindow(size: .init(width: 1040, height: 670))
+        let view = NSHostingView(rootView: RootView(model: model))
+        window.contentView = view
+        window.orderFront(nil)
+        defer { window.close() }
+        for _ in 0..<10 { await Task.yield(); view.layoutSubtreeIfNeeded() }
+
+        let atlas = fixture.directory.appending(path: "Atlas")
+        let orbit = fixture.directory.appending(path: "Orbit")
+        for folder in [atlas, orbit] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let missing = AgentCatalog.Choice.custom(.init(executable: "/does-not-exist", arguments: []))
+        let original = PromptDraft(text: "Describe Atlas", attachments: [atlas])
+        fixture.model.draftDirectory = atlas
+        fixture.model.draftInProjectFolder = true
+        fixture.model.draftAgent = missing
+        fixture.model.draft = original
+        fixture.model.startDraft()
+        let owner = try #require(fixture.model.owner)
+        let startup = owner.startup
+
+        model.showingSetup = true
+        let mock = try fixture.mock()
+        let newer = PromptDraft(text: "Describe Orbit", attachments: [orbit])
+        model.draftDirectory = orbit
+        model.draftAgent = mock
+        model.draft = newer
+        gate.continuation.finish()
+        await startup?.value
+        #expect(owner.activity == .failed && model.draft == newer)
+        model.sidebarSelection = try #require(model.sidebar.rows.first).id
+        try await waitUntil {
+            view.layoutSubtreeIfNeeded(); return model.inDraft && model.draftError != nil
+        }
+        #expect(model.draft == original && model.selectedDirectory == atlas)
+        #expect(model.selectedAgent == missing && model.draftInProjectFolder)
+        #expect(model.sidebarSelection == model.sidebar.rows.first?.id)
+        model.draft.text = "Corrected Atlas"
+        model.draftAgent = mock
+        model.showingSetup = true
+        #expect(model.draft == newer && model.selectedDirectory == orbit)
+        #expect(model.selectedAgent == mock && !model.draftInProjectFolder && model.draftError == nil)
+        model.show(owner)
+        #expect(model.draft.text == "Corrected Atlas" && model.draft.attachments == [atlas])
+        #expect(model.selectedAgent == mock && model.selectedDirectory == atlas)
+        model.startDraft()
+        let retry = try #require(model.owner)
+        await retry.startup?.value
+        try await waitUntil { retry.controller?.status == .idle && retry.initialPrompt == nil }
+        #expect(retry.controller?.transcript.items.compactMap(\.message).first?.text == "Corrected Atlas")
+        try await waitUntil { fixture.sessions.owners.count == 1 }
+        model.showingSetup = true
+        #expect(model.draft == newer && model.selectedDirectory == orbit && model.selectedAgent == mock)
+        model.close()
+        await fixture.remove()
+    }
+
+    @Test(arguments: [false, true])
+    func retryCannotRedirectANewDraftUsingDefaults(attachmentOnly: Bool) async throws {
+        let (catalog, cleanUp) = try isolatedCatalog()
+        defer { cleanUp() }
+        let fixture = try Fixture(catalog: catalog)
+        let atlas = fixture.directory.appending(path: "Atlas")
+        let orbit = fixture.directory.appending(path: "Orbit")
+        for directory in [atlas, orbit] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let initial = try fixture.mock()
+        let replacement = try fixture.mock(["--reopen"])
+        let model = SessionWindowModel(sessions: fixture.sessions, catalog: catalog)
+        defer { model.close() }
+        let agent = try #require(model.record(for: initial))
+        let seed = fixture.sessions.start(directory: orbit, agent: agent)
+        await seed.startup?.value
+        catalog.remember(initial)
+        await model.refresh()
+        #expect(model.draftDirectory == nil && model.draftAgent == nil)
+        #expect(model.selectedDirectory?.lastPathComponent == "Orbit" && model.selectedAgent == initial)
+
+        fixture.model.draftDirectory = atlas
+        fixture.model.draftAgent = .custom(.init(executable: "/does-not-exist", arguments: []))
+        fixture.model.draft.text = "Describe Atlas"
+        fixture.model.startDraft()
+        let failed = try #require(fixture.model.owner)
+        await failed.startup?.value
+        let pending = attachmentOnly ? PromptDraft(attachments: [orbit]) : PromptDraft(text: "Describe Orbit")
+        model.draft = pending
+        model.show(failed)
+        model.draftAgent = replacement
+        model.startDraft()
+        let retry = try #require(model.owner)
+        await retry.startup?.value
+        await model.refresh()
+        model.showingSetup = true
+        #expect(model.recentProjects.first?.name == "Atlas" && catalog.defaultChoice == replacement)
+        #expect(model.draft == pending && model.selectedDirectory?.lastPathComponent == "Orbit")
+        #expect(model.selectedAgent == initial)
+        model.draft = PromptDraft()
+        #expect(model.selectedDirectory?.lastPathComponent == "Atlas" && model.selectedAgent == replacement)
+        await fixture.remove()
+    }
+
+    @Test(arguments: [false, true])
+    func retryAfterInitializeTimeoutSendsTheReturnedDraftOnce(git: Bool) async throws {
         let fixture = try Fixture()
         let model = fixture.model
         let choice = try fixture.mock()
@@ -935,17 +1375,56 @@ import Testing
             .init(executable: "/bin/sh", arguments: ["-c", command, "mock", scenario.path, mock.executable])
         )
         model.draftAgent = agent
-        model.draftWithoutProject = true
+        if git {
+            let repo = fixture.directory.appending(path: "retry-repo")
+            try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+            try await SessionInspectorTests().shell(
+                "git init -q -b main && git -c user.name=T -c user.email=t@example.com -c commit.gpgSign=false "
+                    + "-c core.hooksPath=/dev/null commit -qm Initial --allow-empty",
+                in: repo
+            )
+            model.draftDirectory = repo
+        } else {
+            model.draftWithoutProject = true
+        }
         let draft = PromptDraft(text: "hello")
         model.draft = draft
         model.startDraft()
         let failed = try #require(model.owner)
         failed.startupTimeout = .seconds(2)
         await failed.startup?.value
-        await model.returnToDraft()
+        model.prepareRetry()
         #expect(model.draftError == "The command did not answer ACP initialize within 2 seconds.")
-        #expect(model.draft == draft && model.draftAgent == agent && model.draftWithoutProject)
-        #expect(model.canStartDraft && fixture.sessions.owners.isEmpty)
+        #expect(model.draft == draft && model.draftAgent == agent && model.draftWithoutProject == !git)
+        if git {
+            let record = try #require(failed.controller?.session)
+            let project = try #require(try await fixture.sessions.library.project(id: record.projectID))
+            #expect(fixture.sessions.worktree(of: record, project: project) != nil)
+            #expect(!fixture.sessions.canDiscard(record, project: project))
+            await #expect(throws: SessionManager.DiscardError.notRemovable) {
+                try await fixture.sessions.discard(record)
+            }
+        }
+        #expect(model.canStartDraft && fixture.sessions.owners.first === failed)
+        #expect(model.displayed == nil && model.filesSession == nil && !model.canContinue)
+
+        // The menu and notifications route through the window target even before history has a record.
+        let sink = FailureSink()
+        let attention = SessionAttention(sessions: fixture.sessions, sink: sink)
+        defer { withExtendedLifetime(attention) {} }
+        try await waitUntil { sink.notices.count == 1 }
+        let notice = try #require(sink.notices.values.first)
+        #expect(notice.kind == .failure && notice.sessionID == failed.sessionID)
+        let badgeBeforeOpening = sink.badge
+        let target = WindowTarget.session(notice.sessionID)
+        let other = SessionWindowModel(sessions: fixture.sessions)
+        await other.activate(target, isBlank: true, windowCount: 1) { _ in Issue.record("Opened a second window") }
+        #expect(other.history.isEmpty && other.abandonedStart === failed && other.draft == draft)
+        #expect(other.shownSessionID(appearsActive: false) == nil)
+        fixture.sessions.setShown(other.shownSessionID(appearsActive: true), in: other)
+        try await waitUntil { sink.notices.isEmpty }
+        #expect(sink.badge == badgeBeforeOpening)
+        other.close()
 
         try FileManager.default.removeItem(at: scenario)
         let (stream, continuation) = AsyncStream<TurnEnd>.makeStream()
@@ -985,7 +1464,7 @@ import Testing
         #expect(model.draftConfig.isEmpty)
         let owner = try #require(model.owner)
         await owner.startup?.value
-        await model.returnToDraft()
+        model.prepareRetry()
         #expect(model.draft == PromptDraft(text: "hello"))
         #expect(model.draftConfig == [modeID: "code", "model": "small"])
         #expect(model.draftHints.map(\.id) == [modeID, "model"])
@@ -999,7 +1478,7 @@ import Testing
         let stale = try #require(model.owner)
         await stale.startup?.value
         #expect(stale.errorMessage?.contains("any more") == true)
-        await model.returnToDraft()
+        model.prepareRetry()
         #expect(model.draftConfig.isEmpty && model.draftHints.isEmpty)
         #expect(model.draftError?.contains("any more") == true)
         await fixture.remove()
@@ -1017,12 +1496,45 @@ import Testing
         await owner.startup?.value
         #expect(model.signIn != nil)
         #expect(model.abandonedStart == nil)
+        let observer = SessionWindowModel(sessions: fixture.sessions)
+        observer.show(owner)
         await model.endSession()
-        #expect(model.abandonedStart === owner)
-        await model.returnToDraft()
+        observer.prepareRetry()
+        #expect(observer.abandonedStart == nil && observer.draft.isEmpty)
+        observer.close()
         #expect(model.showingSetup && model.draft == PromptDraft(text: "hello"))
         #expect(model.draftError == nil)
         #expect(fixture.sessions.owners.isEmpty)
+        await fixture.remove()
+    }
+
+    @Test func cancellingStartupKeepsANewerDraftIntact() async throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let signInFile = fixture.directory.appending(path: "signed-in").path(percentEncoded: false)
+        model.draftDirectory = fixture.directory
+        model.draftAgent = try fixture.mock(["--auth", "--auth-file", signInFile])
+        model.draft.text = "First"
+        model.startDraft()
+        let owner = try #require(model.owner)
+        await owner.startup?.value
+        try #require(model.signIn != nil)
+        model.showingSetup = true
+        model.draft.text = "Second"
+        model.show(owner)
+        let observer = SessionWindowModel(sessions: fixture.sessions)
+        observer.show(owner)
+        await model.endSession()
+        observer.prepareRetry()
+        #expect(observer.abandonedStart === owner && observer.draft.text == "First")
+        observer.showingSetup = true
+        #expect(observer.draft.isEmpty)
+        observer.close()
+        model.prepareRetry()
+        #expect(model.abandonedStart === owner && model.draft.text == "First")
+        #expect(model.sidebarSelection == model.sidebar.rows.first?.id)
+        await model.discardFailedStart(owner)
+        #expect(model.showingSetup && model.draft.text == "Second")
         await fixture.remove()
     }
 
@@ -1057,11 +1569,52 @@ import Testing
         other.draft = PromptDraft(text: "hello")
         other.startDraft()
         await other.owner?.startup?.value
-        await other.returnToDraft()
+        other.prepareRetry()
         #expect(catalog.lastChoice == started && other.draftError != nil)
         other.draftAgent = started
         #expect(other.draftError == nil)
         other.close()
+        await fixture.remove()
+    }
+
+    @Test func removingTheLastAgentKeepsPasteAndDropAvailableOnlyOnRetry() async throws {
+        let (catalog, cleanUp) = try isolatedCatalog()
+        defer { cleanUp() }
+        let fixture = try Fixture(catalog: catalog)
+        let model = fixture.model
+        catalog.addCustom(name: "Missing", executable: "/does-not-exist", arguments: [])
+        model.draftDirectory = fixture.directory
+        model.draft.text = "keep"
+        model.startDraft()
+        let owner = try #require(model.owner)
+        await owner.startup?.value
+        catalog.remove(try #require(catalog.localAgents.first))
+        #expect(model.abandonedStart === owner && model.selectedAgent == nil && !model.canStartDraft)
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: SessionDraftView(model: model))
+        let window = OffscreenWindow(size: .init(width: 1000, height: 600))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return !views(FileTextView.self, in: host).isEmpty
+        }
+        let editor = try #require(views(FileTextView.self, in: host).first)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let png = try ComposerAttachmentTests.data(.png)
+        board.setData(png, forType: .png)
+        model.attach([.file(fixture.directory)])
+        #expect(editor.readSelection(from: board))
+        #expect(model.draft.attachments.count == 2 && model.draft.attachments.first == fixture.directory)
+        let image = try #require(model.draft.attachments.last)
+        #expect(try Data(contentsOf: image) == png)
+        model.showingSetup = true
+        model.attach([.file(fixture.directory), .image(png, extension: "png")])
+        #expect(model.draftNeedsAgent && model.draft.attachments.isEmpty)
+        model.show(owner)
+        #expect(model.draft.text == "keep" && model.draft.attachments == [fixture.directory, image])
         await fixture.remove()
     }
 
@@ -1381,7 +1934,7 @@ import Testing
         ((view as? NSPopUpButton).map { [$0] } ?? []) + view.subviews.flatMap(popups)
     }
 
-    @Test func theWindowShowsTheDraftAgainAfterAFailedStart() async throws {
+    @Test func theWindowShowsTheFailedDraftInPlace() async throws {
         let fixture = try Fixture()
         let model = fixture.model
         _ = NSApplication.shared
@@ -1400,9 +1953,10 @@ import Testing
         #expect(!model.showingSetup)
         try await waitUntil {
             host.layoutSubtreeIfNeeded()
-            return model.showingSetup
+            return model.inDraft && model.draftError != nil
         }
-        #expect(model.draft == PromptDraft(text: "hello") && model.draftError != nil)
+        #expect(!model.showingSetup && model.draft == PromptDraft(text: "hello"))
+        #expect(model.sidebarSelection == model.sidebar.rows.first?.id)
         await fixture.remove()
     }
 
@@ -1474,8 +2028,8 @@ import Testing
         model.startDraft()
         let owner = try #require(model.owner)
         await owner.startup?.value
-        await model.returnToDraft()
-        #expect(model.showingSetup && model.heldPrompt == nil)
+        model.prepareRetry()
+        #expect(model.inDraft && model.heldPrompt == nil)
         await fixture.remove()
     }
 

@@ -18,7 +18,9 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
 - The window title reads `New Session`, with no subtitle. The session the window showed before stays live behind the
   draft; selecting its row returns to it.
 - The draft belongs to the window: its text, attachments and picks stay while the window shows other sessions and
-  come back with ⇧⌘N. They do not survive a relaunch.
+  come back with ⇧⌘N. The first message text or attachment keeps the project and agent currently shown, even if a
+  retry or another window changes the defaults. Clearing the draft lets unpicked defaults follow recent sessions
+  again. Drafts do not survive a relaunch.
 
 ## Layout
 
@@ -30,14 +32,14 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
   the Agent and Checkout chips on top, the text field, and a bottom row with Attach (⇧⌘A, tooltip `Attach files or
   folders (⇧⌘A)`), the hint pills and Send.
 - On Send the heading fades and the card moves to the bottom edge, where the `Starting…` card appears, fading as it
-  goes while the first message fades in at the top of the column (0.3 s; none under Reduce Motion). A failed or cancelled start returns the draft with the heading and the centered
-  card at once.
+  goes while the first message fades in at the top of the column (0.3 s, none under Reduce Motion). A failed or
+  cancelled start shows the heading and centered card again, as described below.
 - Text editing, attachments (Attach, drop, paste) and Return work as in a live session's composer, see
   [composer.md](composer.md). A pasted or dropped image without a file URL stays with the draft through a failed or
   cancelled start. When the agent connects, the first message links to a copy in the session's scratch folder
   ([ADR-0018](../adr/0018-composer-attachments.md)). The draft has no slash commands and no config controls other than the hint pills.
-- **No agent.** Once the installed agents are read, if none is installed or listed and no custom command is picked,
-  the card shows, in place of the text field and its bottom row (Attach, hint pills, Send), the secondary line `Add an
+- **No agent in New Session.** When the catalog has loaded and no agent or custom command is available, the card
+  replaces the text field and its bottom row (Attach, hint pills, Send) with the secondary line `Add an
   agent to start a session.` and a prominent `Add Agent…` button that opens Settings → Agents
   ([agents-settings.md](agents-settings.md)). Nothing can be typed, attached or sent until there is an agent; a custom
   command or an agent added in Settings brings the text field back, with the text typed before.
@@ -59,7 +61,7 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
   with no project menu, the Checkout label is hidden, and the line under the heading reads `in a project`, which
   switches back. The agent, the text, the attachments and the hint pills stay.
 - Per draft, not remembered: Send switches the next draft back to a project, and a new window starts in one. A failed
-  or cancelled start returns the draft without a project, as it was sent.
+  or cancelled launch keeps the original choice on its form.
 - At Send the session gets a new, empty folder `~/.agenthesia/scratch/<words>-<8 hex digits>`, named like a session
   branch from the first line of the message, and works there: no worktree, no Git. The folder is the agent's only
   filesystem root. A folder of that name that already exists fails the start rather than being shared.
@@ -97,8 +99,7 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
 - The chip shows the chosen item with a branch symbol, or a folder for the project folder; its tooltip is the chosen
   item's, and VoiceOver reads `Checkout: <item>`.
 - The choice is per draft and never remembered: every draft starts with the worktree, and Send, picking another
-  project and New Session in Project return to it. A failed or cancelled start returns the draft with the choice it
-  was sent with.
+  project and New Session in Project return to it. A failed or cancelled launch keeps its original checkout choice.
 - With an upstream, a worktree's Send fetches that one branch (at most 20 seconds) and the worktree starts from it, so the agent
   works on the latest code even when the local branch was not pulled
   ([ADR-0047](../adr/0047-worktrees-from-the-fetched-upstream.md)). The local branch is never moved. When the fetch
@@ -127,7 +128,7 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
 - The cache holds what the agent last confirmed in any session (start, Continue, or a change in a live session), per
   agent across its versions, and per custom command. An agent never run before shows no pills.
 - The **model** and **effort** pills show the cached value, and Send applies each unless another is picked. A value
-  the agent no longer offers, after `session/new` and after the model was set, returns the draft with the error
+  the agent no longer offers, after `session/new` and after the model was set, leaves the attempt on its row with the error
   (`The agent does not offer “High” any more.`), as for the model; the agent's list becomes the cache.
 - The **mode** pill opens the mode popover of [composer.md](composer.md), with the agent's descriptions and no mark on
   a row until one is picked. It reads `Default mode` and is applied only when a mode is picked in this draft; otherwise
@@ -191,20 +192,30 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
 
 ## Failed or cancelled start
 
-- If the start fails, or is cancelled (`Cancel Startup`, also at sign-in), the window returns to the
-  draft with the message and its attachments, and the error in a red banner above the card (none for a
-  cancellation). The banner offers `Manage Agents…` for a missing executable or agent version, and `Details` with the
-  raw text when it shortens the error. The error clears on Send or when the project or agent changes.
+- When a launch fails before the first prompt is submitted, its row stays selectable in the sidebar. The
+  window title reads `Retry Session`. The row's form keeps the original text, attachments, project, checkout,
+  agent and configuration picks. If the last agent is removed, the form still allows typing, Attach Files…,
+  drop and paste. Choose another agent before retrying in that case.
+  The error appears above the card, with `Manage Agents…` for a missing
+  executable or version and `Details` for a shortened error. Changing the project or agent clears the error.
+- `Retry` (Return) starts a fresh attempt with the edited form. `Discard` removes the attempt and shows New Session.
+  Switching rows keeps edits. Windows showing the same failed attempt share that form. Retrying or discarding
+  it in one window returns the others to their New Session drafts. Opening a failed launch from its notification
+  or menu item shows the retained attempt even when it has no history record. A retained launch has no
+  Discard Worktree command. Its own Discard action removes the attempt. The attempt lives only until the app quits.
+- New Session (⇧⌘N) always opens the window's own draft. Its text, attachments and choices survive selecting,
+  editing, retrying or discarding a failed attempt.
+- `Cancel Startup`, including at sign-in, returns the unsent message to the cancelling window's empty New Session
+  without an error. If that draft already contains text or attachments, the cancelled attempt keeps its own row
+  for retry or discard. Another window showing the same attempt never takes it into its own New Session.
 - Each `initialize` and `session/new` request has 20 seconds to get a reply, including a new request after sign-in.
-  On timeout the draft returns with `The command did not answer ACP <method> within 20 seconds.`
+  On timeout the failed row shows `The command did not answer ACP <method> within 20 seconds.`
   Interactive sign-in has no deadline. Continue applies the same limit to `initialize` and leaves the saved
   session readable on failure. Loading or resuming its history has no deadline
   ([ADR-0051](../adr/0051-turns-between-sessions.md)).
-- A start that never reached a history record leaves nothing behind: its worktree and branch are removed unless they
-  hold work, the folder of a session without a project is removed while it is empty, and the sidebar does not list
-  it ([ADR-0033's amendment](../adr/0033-agent-sign-in.md)).
-- A start that fails while the window shows something else stays in the sidebar as failed; selecting it returns its
-  message to that window's draft, replacing the text there.
+- If the start never reached a history record, its worktree and branch are removed unless they hold work.
+  A folder created for a session without a project is removed while empty
+  ([ADR-0033's amendment](../adr/0033-agent-sign-in.md)).
 - **Stale hint.** If the agent no longer offers a hinted value, or rejects it, the start fails with `The agent does
   not offer “<value>” any more.` or `The agent did not accept “<value>”: <reason>`. The pills then show what the agent
   just reported, and a pick it no longer lists is dropped, so the next Send works: at most one bounce per stale hint.
@@ -216,6 +227,9 @@ Continuing a saved session (Continue, ⇧⌘C) does not go through the draft; se
 [ADR-0017](../adr/0017-continue-saved-sessions.md).
 
 ## Changes
+
+- 2026-12-21, #445. Retry accepts pasted and dropped attachments after the last agent is removed.
+- 2026-12-19, #445. Retry or discard a failed launch on its own row without replacing New Session.
 
 - 2026-12-12, #358. Stop All Agents holds the first message through startup and sign-in.
 - 2026-12-12, #383: a draft keeps pasted images during startup and on retry.

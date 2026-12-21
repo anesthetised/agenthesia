@@ -7,17 +7,27 @@ struct ComposerDraft: Equatable {
     var message = PromptDraft()
     /// The queued message being edited, shown as `message`; `saved` is the draft it replaced.
     var editingQueueID: UUID?
+    /// Another window can change the entry while this window is editing its own copy.
+    private(set) var originalQueueText: String?
+    var hasUnsavedQueueEdit: Bool { originalQueueText.map { $0 != message.text } ?? false }
+    func conflicts(with queue: [QueuedPrompt]) -> Bool {
+        guard let id = editingQueueID, let originalQueueText, let current = queue.first(where: { $0.id == id })
+        else { return false }
+        return current.text != originalQueueText
+    }
+
     var saved: PromptDraft?
-    /// Why the edit became this draft: its message left the queue while it was edited (#390).
+    /// Why the edit became this draft: its message left the queue or another window changed it.
     var editLeftQueue: LeftQueue?
 
     enum LeftQueue: Equatable {
-        case sent, removed
+        case sent, removed, changed
 
         var line: String {
             switch self {
             case .sent: "The message was already sent; your edit is now a draft"
             case .removed: "The message was removed from the queue; your edit is now a draft"
+            case .changed: "Another window changed the queued message. Your edit is now a draft."
             }
         }
     }
@@ -26,8 +36,10 @@ struct ComposerDraft: Equatable {
         saved = message
         editLeftQueue = nil
         editingQueueID = entry.id
+        let text = entry.text
+        originalQueueText = text
         message = PromptDraft(
-            text: entry.text,
+            text: text,
             attachments: entry.content.compactMap {
                 guard case .resourceLink(let link) = $0, let url = URL(string: link.uri), url.isFileURL else {
                     return nil
@@ -45,6 +57,7 @@ struct ComposerDraft: Equatable {
             attachments: saved.attachments
         )
         editingQueueID = nil
+        originalQueueText = nil
         self.saved = nil
         editLeftQueue = reason
     }
@@ -52,6 +65,7 @@ struct ComposerDraft: Equatable {
     mutating func finishEditing() {
         message = saved ?? PromptDraft()
         editingQueueID = nil
+        originalQueueText = nil
         saved = nil
     }
 }

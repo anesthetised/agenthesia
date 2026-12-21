@@ -30,7 +30,10 @@ public import Persistence
         /// What the sidebar shows as the session's title.
         @MainActor public var title: String {
             switch source {
-            case .live(let owner): (owner.controller?.session ?? owner.resuming)?.title ?? "New Session"
+            case .live(let owner):
+                (owner.controller?.session ?? owner.resuming)?.title
+                    ?? (!owner.isLive ? owner.initialPrompt.flatMap { SessionTitle.fromPrompt($0.text) } : nil)
+                    ?? "New Session"
             case .saved(let record): record.title ?? "New Session"
             }
         }

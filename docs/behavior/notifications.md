@@ -13,6 +13,8 @@ notifications and the Dock still reflect those sessions ([ADR-0026](../adr/0026-
   `The agent finished its turn` silently.
 - Showing or ending the session or resolving the request removes the notice. Leaving a session with an unanswered request
   makes it eligible again. A failure seen in the window stays quiet until the session fails anew.
+  Opening Retry in the active window acknowledges a failed launch with a session ID. This clears
+  the notification and leaves the Dock count unchanged.
 - Clicking the banner opens the session. A lone blank draft or [board](board.md) shows it in place. Otherwise
   its window comes forward or one opens. This never starts an agent
   ([ADR-0030](../adr/0030-notification-activation-and-identity.md)).
@@ -32,14 +34,17 @@ notifications and the Dock still reflect those sessions ([ADR-0026](../adr/0026-
 
 ## Quitting
 
-- Quit asks `Quit Agenthesia?` only if a session is working or needs input. The alert counts those sessions,
-  including startup, stopping and session sign-in. Idle sessions, unseen results and failures alone prompt no
-  confirmation.
+- Quit asks `Quit Agenthesia?` if a session is working or needs input, or any window has an unsaved
+  [queue edit](queue.md). The alert counts working sessions and those needing input, including startup,
+  stopping and session sign-in. For unsaved edits, the same alert warns that the edits will be discarded,
+  with `Cancel` as the default and `Discard Edits and Quit` to confirm.
 - `Cancel` keeps the sessions running. `Quit` ends all sessions. Even without a confirmation, the app waits for
   cleanup, including a [Settings sign-in](agents-settings.md#sign-in) or a merge in saved history.
 
 ## Changes
 
+- 2026-12-21, #445. Opening Retry clears the failure notification without changing the Dock count.
 - 2026-12-21, #444. Ignore stale rejection actions and omit stale titles from new banners.
+- 2026-12-19, #445. Quit protects unsaved queue edits even when every turn has finished.
 - 2026-12-19, #444. Remove the approval action from permission banners.
 - 2026-12-12, #388: documented current notification actions, Dock counts and quit confirmation from the code.

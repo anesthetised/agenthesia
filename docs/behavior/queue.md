@@ -93,6 +93,10 @@ sends the queue ([ADR-0028](../adr/0028-empty-draft-sends-queue.md)):
   window's hold, so the version saved in the queue can be sent when ready.
 - Settle, Merge, Discard Worktree and Delete Session check all windows for unsaved edits to that session, including
   when confirming an action started earlier. Save or cancel the edit in its window before trying again.
+- If the connection fails or ends, the session card shows this window's `Unsaved queue edit` separately from
+  the saved queue. The text is selectable. `Copy` copies the whole edit. `Cancel Edit` restores this window's
+  previous draft and releases only its hold. Both actions work without reconnecting, even if a failed Continue
+  could not load the session. A successful Continue brings the edit back to the composer and keeps the queue held.
 - Closing a window with unsaved edits asks whether to discard them. `Keep Editing` is the default.
   `Discard Edits and Close` releases that window's holds, so the original messages may be sent.
   A second window's edits keep their own holds. [Quit](notifications.md#quitting) asks once for all windows.
@@ -155,7 +159,7 @@ captioned `not sent`.
   draft now leaves them paused. When only messages from other sources are held, a fresh draft releases the
   pause and those messages wait for the user's turn to end. Sending the whole queue clears the pause.
 - A saved session opens read-only, with the Continue card in place of the composer. Its retained queue shows above the
-  card, read-only, captioned `Queued · sent after Continue`, without edit, move or delete buttons; it is read from the
+  card, read-only, captioned `Queue stays paused after Continue`, without edit, move or delete buttons; it is read from the
   session's history, and a session that cannot continue (merged, discarded) does not show it. After
   Continue, retained entries stay paused until the user resumes or sends them; an empty queue starts unpaused
   ([ADR-0017](../adr/0017-continue-saved-sessions.md), ADR-0029).
@@ -164,6 +168,7 @@ captioned `not sent`.
 
 ## Changes
 
+- 2026-12-21, #445. Show unsaved queue edits on disconnected sessions with Copy and Cancel Edit.
 - 2026-12-21, #445. Protect edits across windows before a session becomes read-only or is deleted.
 
 - 2026-12-19, #445. Modified queue edits survive navigation and conflicting saves in another window.

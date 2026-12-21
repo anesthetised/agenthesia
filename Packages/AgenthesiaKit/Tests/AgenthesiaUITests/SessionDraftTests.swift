@@ -514,6 +514,85 @@ import Testing
         await fixture.remove()
     }
 
+    @Test(arguments: [false, true])
+    func aDisconnectedQueueEditCanBeCopiedOrCancelledWithoutTheAgent(missingAgent: Bool) async throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let choice = try fixture.mock()
+        let mock = try #require(model.record(for: choice))
+        let executable = fixture.directory.appending(path: "mock")
+        try FileManager.default.createSymbolicLink(atPath: executable.path, withDestinationPath: mock.executable)
+        model.start(directory: fixture.directory, executable: executable.path, arguments: ["--reopen"])
+        let owner = try #require(model.owner)
+        await owner.startup?.value
+        let session = try #require(owner.controller)
+        let entry = try #require(try await queue(["original"], in: owner).first)
+        let previous = PromptDraft(text: "previous", attachments: [fixture.directory])
+        let text = "unsaved **literal**\nsecond line"
+        let other = SessionWindowModel(sessions: fixture.sessions)
+        defer { other.close() }
+        other.show(owner)
+        _ = NSApplication.shared
+        let window = OffscreenWindow(size: .init(width: 1000, height: 700))
+        window.contentView = NSHostingView(rootView: RootView(model: model))
+        window.orderFront(nil)
+        defer { window.close() }
+        model.composer.message = previous
+        model.composer.edit(entry)
+        model.composer.message.text = text
+        try await waitUntil { session.queueEdits == 1 }
+        #expect(QueueEditRecovery(model: model, saving: false) == nil)
+        if !missingAgent {
+            other.composer.edit(entry)
+            other.composer.message.text = "other window"
+            other.settleQueueEdit()
+            #expect(session.queueEdits == 2)
+        }
+        await owner.close()
+        await model.refresh()
+        let recovery = try #require(QueueEditRecovery(model: model, saving: false))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        recovery.copy(to: board)
+        #expect(board.string(forType: .string) == text && model.hasUnsavedQueueEdits)
+        model.showBoard()
+        recovery.cancel()
+        #expect(QueueEditRecovery(model: model, saving: false) == nil && model.hasUnsavedQueueEdits)
+        await model.showHistory(session.session)
+        #expect(QueueEditRecovery(model: model, saving: false)?.text == text)
+
+        if missingAgent {
+            // The new owner cannot even load a controller. The previous draft must still be recoverable.
+            try FileManager.default.removeItem(at: executable)
+            model.continueRestored()
+            await model.owner?.startup?.value
+            #expect(model.owner?.state == .ended(.failed) && model.displayed == nil)
+            let failed = try #require(QueueEditRecovery(model: model, saving: false))
+            #expect(failed.text == text)
+            failed.cancel()
+            #expect(model.composerDrafts[session.session.id]?.message == previous)
+            await model.endSession()
+            #expect(fixture.sessions.settledIDs.contains(session.session.id))
+        } else {
+            await other.refresh()
+            try #require(other.canContinue)
+            other.continueRestored()
+            await other.owner?.startup?.value
+            let resumed = try #require(other.displayed)
+            try #require(resumed.status == .idle && resumed !== session)
+            other.settleQueueEdit()
+            try await waitUntil { resumed.queueEdits == 2 }
+            #expect(resumed.queuedPrompts.first?.text == "original" && resumed.queuePaused)
+            #expect(other.composer.message.text == "other window" && other.composer.editingQueueID == entry.id)
+            let saved = try #require(QueueEditRecovery(model: model, saving: false))
+            saved.cancel()
+            try await waitUntil { resumed.queueEdits == 1 }
+            #expect(model.composer.message == previous && other.hasUnsavedQueueEdits)
+        }
+        #expect(!model.hasUnsavedQueueEdits && QueueEditRecovery(model: model, saving: false) == nil)
+        await fixture.remove()
+    }
+
     @Test func closeAndQuitProtectOnlyUnsavedQueueEditsEvenWhileShowingTheDraft() async throws {
         let fixture = try Fixture()
         let (first, second) = try await twoSessions(fixture)
@@ -1495,6 +1574,47 @@ import Testing
         other.draftAgent = started
         #expect(other.draftError == nil)
         other.close()
+        await fixture.remove()
+    }
+
+    @Test func removingTheLastAgentKeepsPasteAndDropAvailableOnlyOnRetry() async throws {
+        let (catalog, cleanUp) = try isolatedCatalog()
+        defer { cleanUp() }
+        let fixture = try Fixture(catalog: catalog)
+        let model = fixture.model
+        catalog.addCustom(name: "Missing", executable: "/does-not-exist", arguments: [])
+        model.draftDirectory = fixture.directory
+        model.draft.text = "keep"
+        model.startDraft()
+        let owner = try #require(model.owner)
+        await owner.startup?.value
+        catalog.remove(try #require(catalog.localAgents.first))
+        #expect(model.abandonedStart === owner && model.selectedAgent == nil && !model.canStartDraft)
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: SessionDraftView(model: model))
+        let window = OffscreenWindow(size: .init(width: 1000, height: 600))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return !views(FileTextView.self, in: host).isEmpty
+        }
+        let editor = try #require(views(FileTextView.self, in: host).first)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let png = try ComposerAttachmentTests.data(.png)
+        board.setData(png, forType: .png)
+        model.attach([.file(fixture.directory)])
+        #expect(editor.readSelection(from: board))
+        #expect(model.draft.attachments.count == 2 && model.draft.attachments.first == fixture.directory)
+        let image = try #require(model.draft.attachments.last)
+        #expect(try Data(contentsOf: image) == png)
+        model.showingSetup = true
+        model.attach([.file(fixture.directory), .image(png, extension: "png")])
+        #expect(model.draftNeedsAgent && model.draft.attachments.isEmpty)
+        model.show(owner)
+        #expect(model.draft.text == "keep" && model.draft.attachments == [fixture.directory, image])
         await fixture.remove()
     }
 

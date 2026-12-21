@@ -66,7 +66,11 @@ CI builds with Xcode 27.2 on the `xcode-27` image only, and the app requires mac
 messages, concurrent saves, cancellation in two windows and a second draft with implicit defaults.
 Two-window tests cover both ways to settle and a dirty edit after Merge or Discard opens. A recording sink checks
 that opening Retry clears the failed session's notification and leaves the Dock count unchanged. Hosted tests cover
-the launch form. Native close and quit dialogs still need a live check.
+the launch form, attachment paste and drop after the last agent is removed, an early Continue failure,
+and a second window reconnecting with an edit held. In an isolated build with MockAgent, scripted
+light and dark checks interrupted the process while editing and copied the unsaved text. Continue restored
+the edit with a paused queue in light mode. Cancel Edit left the saved queue intact in dark mode.
+The window dismissal warning appeared. Quit across multiple windows and VoiceOver still need live checks.
 
 **#446 (review and merge).** A temporary nested Git fixture with MockAgent covers outside-only changes,
 mixed paths, refusal after a same-count replacement and the final squash. Selected-text tests cover a held

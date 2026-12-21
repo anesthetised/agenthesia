@@ -38,8 +38,8 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
   [composer.md](composer.md). A pasted or dropped image without a file URL stays with the draft through a failed or
   cancelled start. When the agent connects, the first message links to a copy in the session's scratch folder
   ([ADR-0018](../adr/0018-composer-attachments.md)). The draft has no slash commands and no config controls other than the hint pills.
-- **No agent.** Once the installed agents are read, if none is installed or listed and no custom command is picked,
-  the card shows, in place of the text field and its bottom row (Attach, hint pills, Send), the secondary line `Add an
+- **No agent in New Session.** When the catalog has loaded and no agent or custom command is available, the card
+  replaces the text field and its bottom row (Attach, hint pills, Send) with the secondary line `Add an
   agent to start a session.` and a prominent `Add Agent…` button that opens Settings → Agents
   ([agents-settings.md](agents-settings.md)). Nothing can be typed, attached or sent until there is an agent; a custom
   command or an agent added in Settings brings the text field back, with the text typed before.
@@ -194,8 +194,9 @@ replaced the launch form of [ADR-0026](../adr/0026-app-wide-session-manager.md))
 
 - When a launch fails before the first prompt is submitted, its row stays selectable in the sidebar. The
   window title reads `Retry Session`. The row's form keeps the original text, attachments, project, checkout,
-  agent and configuration picks. It remains editable even if that agent is no longer installed. Choose another
-  agent before retrying in that case. The error appears above the card, with `Manage Agents…` for a missing
+  agent and configuration picks. If the last agent is removed, the form still allows typing, Attach Files…,
+  drop and paste. Choose another agent before retrying in that case.
+  The error appears above the card, with `Manage Agents…` for a missing
   executable or version and `Details` for a shortened error. Changing the project or agent clears the error.
 - `Retry` (Return) starts a fresh attempt with the edited form. `Discard` removes the attempt and shows New Session.
   Switching rows keeps edits. Windows showing the same failed attempt share that form. Retrying or discarding
@@ -227,6 +228,7 @@ Continuing a saved session (Continue, ⇧⌘C) does not go through the draft; se
 
 ## Changes
 
+- 2026-12-21, #445. Retry accepts pasted and dropped attachments after the last agent is removed.
 - 2026-12-19, #445. Retry or discard a failed launch on its own row without replacing New Session.
 
 - 2026-12-12, #358. Stop All Agents holds the first message through startup and sign-in.

@@ -62,6 +62,18 @@ public struct RootView: View {
                         GeometryReader { geometry in startingColumn(held, size: geometry.size) }
                     } else if model.owner?.isStarting == true {
                         ContentUnavailableView("Starting session…", systemImage: "bubble.left.and.bubble.right")
+                    } else if let edit = QueueEditRecovery(model: model, saving: submitting),
+                        let card = ContinueCard.State(
+                            status: model.owner?.state == .ended(.closed) ? .closed : .failed,
+                            isMerging: false,
+                            outcome: nil,
+                            canContinue: false
+                        )
+                    {
+                        // Continue ended before it could load a controller for the saved session.
+                        ContinueCard(state: card, edit: edit, onContinue: {})
+                            .frame(maxWidth: TranscriptColumn.maxWidth).padding()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     } else {
                         SessionBoard(model: model)
                     }
@@ -400,7 +412,7 @@ public struct RootView: View {
                     PromptQueue(
                         session: session,
                         editable: false,
-                        caption: "Queued · sent after Continue",
+                        caption: "Queue stays paused after Continue",
                         onEdit: { _ in },
                         onError: { _ in }
                     )
@@ -408,6 +420,7 @@ public struct RootView: View {
                 ContinueCard(
                     state: card,
                     settings: card.showsContinue ? ContinueCard.settingsLine(session.transcript.configOptions) : nil,
+                    edit: QueueEditRecovery(model: model, saving: submitting),
                     onContinue: model.continueRestored
                 )
             } else {

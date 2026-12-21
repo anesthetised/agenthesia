@@ -443,6 +443,23 @@ import os
         draft.keepEditAsDraft(sent ? .sent : .removed)
         store(draft, for: id)
     }
+    /// Continue can fail before the replacement controller exists. The edit still belongs to the selected session.
+    var disconnectedSessionID: UUID? {
+        guard !closed, !showingSetup, !isLoadingHistory, !inDraft else { return nil }
+        if let displayed {
+            return [.failed, .closed, .readOnly].contains(displayed.status) ? displayed.session.id : nil
+        }
+        guard let owner, case .ended = owner.state else { return nil }
+        return owner.resuming?.id
+    }
+
+    func cancelQueueEdit(_ edit: ComposerDraft, in id: UUID) {
+        guard disconnectedSessionID == id, edit.hasUnsavedQueueEdit, composerDrafts[id] == edit else { return }
+        var draft = edit
+        draft.finishEditing()
+        store(draft, for: id)
+    }
+
     /// Return while editing: writes the new text of the queued message `draft` edits in `session`'s composer.
     func saveQueueEdit(_ draft: ComposerDraft, in session: SessionController) async {
         guard let entry = draft.editingQueueID, let original = draft.originalQueueText else { return }
@@ -1248,7 +1265,7 @@ import os
         return catalog?.defaultChoice
     }
     /// No agent is installed or listed and no custom command is picked: the draft asks to add one instead of a message.
-    var draftNeedsAgent: Bool { selectedAgent == nil && catalog?.choices.isEmpty == true }
+    var draftNeedsAgent: Bool { abandonedStart == nil && selectedAgent == nil && catalog?.choices.isEmpty == true }
     /// The cached mode, model and effort options of the selected agent, which the draft shows as pills (ADR-0040).
     var draftPills: [ACP.ConfigOption] { selectedAgent.flatMap { catalog?.configHints[$0] } ?? [] }
     /// The value a pill shows and Send applies: the one picked in this draft, if the agent offered it, else the cached

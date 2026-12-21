@@ -172,8 +172,9 @@ New sessions start from the draft ([ADR-0040](adr/0040-composer-first-session-st
 `RootView` removes the draft with `DraftSendTransition`, which sets the `draftLeaving` environment value. The draft's
 state lives in `SessionWindowModel` (`draft`, `draftDirectory`, `draftAgent`, `draftError`). The project menu lists
 `ProjectRecord.recent` (by each project's newest session), marked by `isDraftProject`; with nothing picked, the project
-of the newest session is used, named by `draftProjectName`. `draftNeedsAgent` (no agent choice and no custom command)
-swaps the text field for `ManageAgentsButton`. The Agent chip lists `AgentCatalog.choices` (the newest installed
+of the newest session is used, named by `draftProjectName`. For a new session, `draftNeedsAgent` (no agent choice and no custom command)
+swaps the text field for `ManageAgentsButton`. A failed launch retains its editor, including attachment paste
+and drop. Starting it again still requires an agent. The Agent chip lists `AgentCatalog.choices` (the newest installed
 version of each agent, then local agents), Custom Command… (`CustomCommandSheet`, parsed by `RootView.launchCommand`)
 and Manage Agents…; with nothing picked it uses `AgentCatalog.defaultChoice`, the agent remembered by `remember` under
 the `lastAgent` defaults key while it is still offered, else the first choice. `DraftCheckout` is the Checkout chip,
@@ -423,6 +424,9 @@ resolved by `SessionManager.originLabel` from the sessions open in this launch. 
 last entry for text editing without rebuilding its attachments. An open edit holds the queue:
 `SessionWindowModel.settleQueueEdit()` reconciles the displayed edit and dirty background edits with one
 `SessionController.holdQueue()` per session and window. Navigating away releases an unchanged edit.
+`QueueEditRecovery` reads this window's draft for the disconnected session, including a failed Continue
+before a controller is available. Cancel checks the session and draft again before releasing the hold.
+Reconnecting transfers the hold to the replacement controller.
 Saving compares the original text inside the serialized mutation. After a conflict the newer queue entry
 survives and the editor keeps its hold until the user chooses Keep as Draft or cancels. Saving, cancelling and closing release their holds.
 `queueEdits` counts the holds in memory (one per window, never stored); `drainQueue` does nothing while it is nonzero,

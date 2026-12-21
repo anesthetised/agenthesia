@@ -1194,6 +1194,18 @@ public final class SessionController: ACP.AgentConnectionDelegate {
         publishTranscript()
     }
 
+    /// Overview samples committed work on its existing clock, even without a transcript display link.
+    /// A newly started turn may still be waiting for its first event to commit.
+    package var currentPlanStep: String? {
+        guard let turnID, reduced.activeTurn == turnID else { return nil }
+        return PlanProgress(reduced.plan)?.current
+    }
+
+    package var currentAgentLine: String? {
+        guard let turnID, reduced.activeTurn == turnID else { return nil }
+        return reduced.agentLastLine
+    }
+
     /// Publishes all committed changes in one observable assignment. No-op on frames with no changes.
     public func publishTranscript() {
         guard transcript.sequence != reduced.sequence else { return }

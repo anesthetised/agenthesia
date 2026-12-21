@@ -17,6 +17,12 @@ import Testing
         Activity.derive(starting: starting, failed: failed, status: status, needsInput: needsInput, unseen: unseen)
     }
 
+    @Test func attentionSeparatesDecisionsAndFailuresFromUnseenResults() {
+        let levels = [Activity.needsInput, .failed, .done, .working, .idle].map(\.attention)
+        #expect(levels == [.blocking, .failed, .finished, .none, .none])
+        #expect(levels.map(\.needsYou) == [true, true, false, false, false])
+    }
+
     @Test func statusPriorityIsNeedsInputFailedWorkingDoneIdle() {
         #expect(derive(failed: true, status: .running, needsInput: true, unseen: true) == .needsInput)
         #expect(derive(failed: true, status: .closed, unseen: true) == .failed)
@@ -196,10 +202,11 @@ import Testing
             owners: [starting, finished, failed, idle]
         )
 
-        // None is in a turn, so all are in the list: done and failed first, then the idle ones, each in start order.
+        // None is in a turn, so all are in the list: failed and done first, then the idle ones, each in start order.
         #expect(sidebar.sections.map(\.kind) == [.active, .settled])
-        #expect(sidebar.sections[0].rows.map(\.id) == [1, 2, 0, 3].map { AnyHashable(live[$0]) })
-        #expect(sidebar.needsYou.map(\.id) == [AnyHashable(live[1]), AnyHashable(live[2])])
+        #expect(sidebar.sections[0].rows.map(\.id) == [2, 1, 0, 3].map { AnyHashable(live[$0]) })
+        #expect(sidebar.needsYou.map(\.id) == [AnyHashable(live[2])])
+        #expect(sidebar.finished.map(\.id) == [AnyHashable(live[1])])
         // Saved sessions that are live are not repeated; the rest are newest first.
         #expect(sidebar.sections[1].rows.map(\.id) == [newest, middle, oldest, unknown].map { AnyHashable($0.id) })
         #expect(sidebar.rows.count == 8)
@@ -211,7 +218,7 @@ import Testing
             Issue.record("Expected live rows first and saved rows last")
             return
         }
-        #expect(owner === finished && record.id == newest.id)
+        #expect(owner === failed && record.id == newest.id)
         await manager.closeAll()
     }
 
@@ -518,10 +525,11 @@ import Testing
         let sidebar = SessionSidebar(projects: [], history: [], owners: owners)
         let ids = try owners.map { AnyHashable(try #require($0.sessionID)) }
         #expect(sidebar.sections.map(\.kind) == [.active, .working])
-        #expect(sidebar.section(.active)?.rows.map(\.id) == [ids[2], ids[3], ids[4], ids[0], ids[5]])
+        #expect(sidebar.section(.active)?.rows.map(\.id) == [ids[2], ids[4], ids[3], ids[0], ids[5]])
         #expect(sidebar.section(.working)?.rows.map(\.id) == [ids[1]])
-        #expect(sidebar.needsYou.map(\.id) == [ids[2], ids[3], ids[4]])
-        #expect(sidebar.rows.map(\.id) == [ids[2], ids[3], ids[4], ids[0], ids[5], ids[1]])
+        #expect(sidebar.needsYou.map(\.id) == [ids[2], ids[4]])
+        #expect(sidebar.finished.map(\.id) == [ids[3]])
+        #expect(sidebar.rows.map(\.id) == [ids[2], ids[4], ids[3], ids[0], ids[5], ids[1]])
 
         // A shelf row counts its turn from the start.
         let started = try #require(runningController.turnStartedAt)

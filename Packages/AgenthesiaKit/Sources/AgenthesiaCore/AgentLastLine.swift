@@ -4,6 +4,8 @@ extension TranscriptState {
     /// sidebar reason. Nil until the agent has said something.
     public var agentLastLine: String? {
         for item in items.reversed() {
+            // A turn may finish without a reply. Only local prompts delimit turns, not agent-reported echoes.
+            if item.message?.isLocalPrompt == true { return nil }
             if let call = item.toolCall, [nil, .pending, .inProgress].contains(call.status),
                 let title = SidebarReason.displayTitle(call.title)
             {

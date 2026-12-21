@@ -9,7 +9,7 @@ public struct SessionMenuBarLabel: View {
     public init(sessions: SessionManager) { self.sessions = sessions }
 
     public var body: some View {
-        let count = SessionMenu(owners: sessions.owners).needsYou.count
+        let count = sessions.attentionCount
         HStack {
             Image(systemName: "sparkles")
             if count > 0 { Text(count, format: .number) }
@@ -40,6 +40,9 @@ public struct SessionMenuBarContent: View {
         if !menu.working.isEmpty {
             Section("Working") { ForEach(menu.working) { entry($0) } }
         }
+        if !menu.finished.isEmpty {
+            Section("Finished") { ForEach(menu.finished) { entry($0) } }
+        }
         Divider()
         StopAllAgentsButton(sessions: sessions)
         Button("New Session", action: showWindow)
@@ -52,6 +55,11 @@ public struct SessionMenuBarContent: View {
             Menu(entry.text) {
                 Button("Open") { show(entry) }.disabled(entry.url == nil)
                 Button("Reject once", action: entry.reject)
+            }
+        } else if entry.opensOverview {
+            Button(entry.text) {
+                openWindow(value: WindowTarget.board)
+                NSApp.activate()
             }
         } else {
             Button(entry.text) { show(entry) }.disabled(entry.url == nil)

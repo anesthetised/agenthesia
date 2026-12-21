@@ -384,7 +384,7 @@ import Testing
         return (owner, record)
     }
 
-    @Test func theDockCountsLiveSessionsAndASessionThatFailedStopsCounting() async throws {
+    @Test func aFailureMovesFromTheLiveCountToTheBadge() async throws {
         let (directory, manager, agent) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         let sink = RecordingSink()
@@ -397,10 +397,10 @@ import Testing
         await second.startup?.value
         await eventually { sink.liveSessions == 2 }
         await second.send("exit")
-        await eventually { sink.liveSessions == 1 }
+        await eventually { sink.liveSessions == 1 && sink.badge == 1 }
         await manager.end(first)
         await manager.end(second)
-        await eventually { sink.liveSessions == 0 }
+        await eventually { sink.liveSessions == 0 && sink.badge == 0 }
     }
 
     @Test func aStartupThatFailedBeforeHavingAControllerStillNotifies() async throws {

@@ -803,11 +803,11 @@ import os
         }
     }
 
-    /// Wraps in exactly the order shown by the sidebar: the list, the Working shelf, then Settled. A search can
-    /// list archived sessions, which navigation skips (ADR-0044).
+    /// On Overview the visible cards determine navigation. Elsewhere follow filtered sidebar rows, skipping archives.
     func navigationTarget(backward: Bool = false, needsInput: Bool = false) -> NavigationTarget? {
         guard !closed else { return nil }
-        let rows = sidebar.rows.compactMap { row -> NavigationTarget? in
+        let visible = showingBoard ? SessionBoard.rows(self) : sidebar.rows
+        let rows = visible.compactMap { row -> NavigationTarget? in
             switch row.source {
             case .live(let owner): .live(owner)
             case .saved(let record): record.archivedAt == nil ? .saved(record) : nil
@@ -831,7 +831,10 @@ import os
         return (0..<SessionSidebar.numberedCount).map { rows.indices.contains($0) ? rows[$0] : nil }
     }
 
-    func switchToSession(_ row: SessionSidebar.Row) { sidebarSelection = row.id }
+    func switchToSession(_ row: SessionSidebar.Row) {
+        revealShelf(of: row.id)
+        sidebarSelection = row.id
+    }
 
     /// Expands the shelf that lists the row, so a selection moved there by the keyboard is visible.
     func revealShelf(of id: AnyHashable) {
@@ -1403,6 +1406,11 @@ import os
     }
     func show(_ owner: LiveSession) {
         guard !closed else { return }
+        if showingBoard {
+            let id = NavigationTarget.live(owner).id
+            if !sidebarQuery.isEmpty && !sidebar.rows.contains(where: { $0.id == id }) { sidebarQuery = "" }
+            revealShelf(of: id)
+        }
         self.owner = owner; showingSetup = false; showLive()
     }
     func showLive() {

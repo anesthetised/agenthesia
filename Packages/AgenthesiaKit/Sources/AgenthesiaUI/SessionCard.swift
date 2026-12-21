@@ -11,9 +11,14 @@ struct SessionCard: View {
         let title: String
         let project: String?
         let isScratch: Bool
-        let reason: String?
+        private let owner: LiveSession
+        private let initialReason: String?
         let activity: LiveSession.Activity
-        let lastLine: String?
+        var reason: String? { activity == .working ? owner.reason : initialReason }
+        var lastLine: String? {
+            guard request == nil else { return nil }
+            return activity == .working ? session?.currentAgentLine : session?.transcript.agentLastLine
+        }
         let lastActivity: Date?
         let turnStartedAt: Date?
         /// The oldest pending permission request and the session that answers it.
@@ -21,6 +26,15 @@ struct SessionCard: View {
         let session: SessionController?
 
         var id: AnyHashable { row.id }
+
+        /// Explain held edits and abnormal stops even if the agent wrote a partial reply.
+        var compactDetail: String? {
+            guard activity == .done, let session, session.queueEdits == 0 else { return reason ?? lastLine }
+            switch session.transcript.lastStopReason {
+            case .refusal, .maxTokens, .maxTurnRequests: return reason
+            default: return lastLine ?? reason
+            }
+        }
 
         init(owner: LiveSession, row: SessionSidebar.Row, model: SessionWindowModel) {
             self.row = row
@@ -31,8 +45,8 @@ struct SessionCard: View {
             session = owner.controller
             request = session?.pendingPermissions.first
             // The operation has its own row below the summary. Do not repeat the tool title there.
-            reason = request == nil ? model.reason(of: owner) : nil
-            lastLine = request == nil ? session?.transcript.agentLastLine : nil
+            self.owner = owner
+            initialReason = request == nil && activity != .working ? model.reason(of: owner) : nil
             lastActivity = row.lastActivity
             turnStartedAt = activity == .working ? session?.turnStartedAt : nil
         }
@@ -67,51 +81,61 @@ struct SessionCard: View {
     let open: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // A running turn counts seconds, as its shelf row does; otherwise the time changes by the minute.
-            if let turnStartedAt = content.turnStartedAt {
-                TimelineView(.periodic(from: turnStartedAt, by: 1)) { summary(now: $0.date) }
-            } else {
+        if content.activity.attention.needsYou {
+            VStack(alignment: .leading, spacing: 10) {
                 TimelineView(.everyMinute) { summary(now: $0.date) }
+                if let request = content.request, let session = content.session {
+                    BoardPermission(request: request, session: session, choices: content.choices, open: open)
+                        .id(DockedPermission([request])?.identity)
+                }
             }
-            if let request = content.request, let session = content.session {
-                // Changing the command or diff restarts arming.
-                BoardPermission(request: request, session: session, choices: content.choices, open: open)
-                    .id(DockedPermission([request])?.identity)
-            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: .rect(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.separator) }
+        } else if let turnStartedAt = content.turnStartedAt {
+            TimelineView(.periodic(from: turnStartedAt, by: 1)) { summary(now: $0.date) }
+        } else {
+            TimelineView(.everyMinute) { summary(now: $0.date) }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: .rect(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.separator) }
     }
 
     /// The card's button: one accessibility element with the row's label and the last line, a stop of Tab.
     private func summary(now: Date) -> some View {
-        Button(action: open) {
+        let compact = !content.activity.attention.needsYou
+        return Button(action: open) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     ProjectBadgeView(name: content.project, isScratch: content.isScratch)
-                    Text(content.title).font(.headline).lineLimit(1)
+                    Text(content.title).font(compact ? .body : .headline).lineLimit(1)
+                    if compact {
+                        if let project = content.project {
+                            Text(project).foregroundStyle(.secondary).font(.subheadline).lineLimit(1)
+                        }
+                        if let detail = content.compactDetail {
+                            Text(detail).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
+                        }
+                    }
                     Spacer(minLength: 4)
                     StatusIcon(activity: content.activity)
                     if let time = content.time(now: now) {
-                        Text(time).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        Text(time).font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize()
                     }
                 }
-                if content.project != nil || content.reason != nil {
-                    SubtitleLayout {
-                        if let project = content.project { Text(project).lineLimit(1) }
-                        if let reason = content.reason {
-                            Text(content.project == nil ? reason : " · \(reason)").lineLimit(1)
+                if !compact {
+                    if content.project != nil || content.reason != nil {
+                        SubtitleLayout {
+                            if let project = content.project { Text(project).lineLimit(1) }
+                            if let reason = content.reason {
+                                Text(content.project == nil ? reason : " · \(reason)").lineLimit(1)
+                            }
                         }
+                        .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    .font(.subheadline).foregroundStyle(.secondary)
-                }
-                if let line = content.lastLine {
-                    Text(line).lineLimit(2)
+                    if let line = content.lastLine { Text(line).lineLimit(2) }
                 }
             }
+            .padding(.vertical, compact ? 8 : 0)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
         }
@@ -157,12 +181,18 @@ private struct BoardPermission: View {
                 }
             }
             .disabled(!armed)
+            // If another card leaves this row or the grid wraps, the answer under the pointer can change.
+            // Measure in board coordinates so ordinary scrolling leaves the buttons alone.
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("board")).integral }) { _ in
+                armed = false
+                arming = PermissionArming(shownAt: .now)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Permission request")
-        .task {
+        .task(id: arming) {
             try? await Task.sleep(until: arming.armedAt, clock: .continuous)
-            armed = !Task.isCancelled
+            if !Task.isCancelled { armed = true }
         }
     }
 

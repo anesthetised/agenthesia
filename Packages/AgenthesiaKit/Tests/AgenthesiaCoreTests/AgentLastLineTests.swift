@@ -30,6 +30,11 @@ import Testing
             )
         }
 
+        mutating func record(_ event: SessionEvent) throws {
+            sequence += 1
+            try state.apply(StoredEvent(sessionID: id, sequence: sequence, event: event.storedEvent()))
+        }
+
         mutating func say(_ text: String, as role: TranscriptState.Role = .assistant, id: String) throws {
             let chunk = ACP.ContentChunk(content: .init(text: text), messageId: id)
             switch role {
@@ -58,6 +63,31 @@ import Testing
         try transcript.say("\n\n  Tests   pass now.\nSecond line", id: "b")
         try transcript.say("Thanks", as: .user, id: "u")
         #expect(transcript.state.agentLastLine == "Tests pass now.")
+    }
+
+    @Test func aRestartedTurnDoesNotInheritTheInterruptedReply() throws {
+        var transcript = Transcript()
+        let first = UUID()
+        try transcript.record(.prompt(id: first, content: [.init(text: "first")]))
+        try transcript.say("Previous reply", id: "reply")
+        try transcript.record(.interrupted(id: first))
+        try transcript.record(.finished(id: first, reason: .cancelled))
+        try transcript.record(.prompt(id: UUID(), content: [.init(text: "new")]))
+        #expect(transcript.state.items.last?.message?.isSteer == true)
+        #expect(transcript.state.agentLastLine == nil)
+    }
+
+    @Test func aSilentTurnDoesNotInheritThePreviousAnswer() throws {
+        var transcript = Transcript()
+        let first = UUID()
+        try transcript.record(.prompt(id: first, content: [.init(text: "first")]))
+        try transcript.say("Earlier answer", id: "reply")
+        try transcript.record(.finished(id: first, reason: .endTurn))
+        #expect(transcript.state.agentLastLine == "Earlier answer")
+        let next = UUID()
+        try transcript.record(.prompt(id: next, content: [.init(text: "next")]))
+        try transcript.record(.finished(id: next, reason: .refusal))
+        #expect(transcript.state.agentLastLine == nil)
     }
 
     @Test func aRunningToolCallAfterTheMessageNamesItsTitle() throws {

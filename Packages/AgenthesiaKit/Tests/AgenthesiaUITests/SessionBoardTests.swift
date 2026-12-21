@@ -10,6 +10,15 @@ import Testing
 @testable import AgenthesiaCore
 @testable import AgenthesiaUI
 
+private extension SessionBoard {
+    static func cards(_ model: SessionWindowModel) -> [SessionCard.Content] {
+        rows(model).compactMap { row in
+            guard case .live(let owner) = row.source else { return nil }
+            return SessionCard.Content(owner: owner, row: row, model: model)
+        }
+    }
+}
+
 /// The session board and its cards (ADR-0046).
 @MainActor @Suite(.timeLimit(.minutes(1))) struct SessionBoardTests {
     @MainActor private struct Fixture {
@@ -103,21 +112,69 @@ import Testing
         await fixture.close()
     }
 
+    @Test func overviewFindsAWaitingCardOutsideTheSidebarSearchAndRevealsItsRow() async throws {
+        let fixture = try Fixture()
+        let (owner, controller) = try await fixture.start()
+        let model = fixture.model
+        let turn = Task { await owner.send("ask") }
+        try await waitUntil { !controller.pendingInputs.isEmpty }
+        model.sidebarQuery = "no matching sessions"
+        model.showBoard()
+        #expect(model.sidebar.rows.isEmpty)
+        let id = SessionWindowModel.NavigationTarget.live(owner).id
+        #expect(model.navigationTarget(needsInput: true)?.id == id)
+        await model.navigate(needsInput: true)
+        #expect(model.owner === owner && model.sidebarQuery.isEmpty)
+        model.showBoard()
+        model.sidebarQuery = "no matching sessions"
+        model.sidebarSelection = id
+        #expect(model.owner === owner && model.sidebar.rows.contains { $0.id == id })
+        await owner.stop()
+        await turn.value
+        await fixture.close()
+    }
+
+    @Test func aNumberedShortcutRevealsTheWorkingShelf() async throws {
+        let fixture = try Fixture()
+        let (owner, controller) = try await fixture.start()
+        let turn = Task { await owner.send("slow") }
+        try await waitUntil { controller.status == .running }
+        let model = fixture.model
+        model.workingShelfExpanded = false
+        model.switchToSession(try #require(model.numberedSessions[0]))
+        #expect(model.owner === owner && model.workingShelfExpanded)
+        await owner.stop()
+        await turn.value
+        await fixture.close()
+    }
+
     @Test func anEmptyBoardHasNoCards() async throws {
         let fixture = try Fixture()
         #expect(SessionBoard.cards(fixture.model).isEmpty)
         await fixture.close()
     }
 
-    @Test func cardsFollowTheSidebarTheListBeforeWorking() async throws {
+    @Test func overviewPutsDecisionsBeforeWorkingThenUnreadResultsAndIdleSessions() async throws {
         let fixture = try Fixture()
         let (running, controller) = try await fixture.start()
         let (idle, _) = try await fixture.start()
+        let (finished, _) = try await fixture.start()
+        await finished.send("hello")
+        let (asking, asker) = try await fixture.start()
+        let permission = Task { await asking.send("write note.txt hi") }
+        try await waitUntil { !asker.pendingPermissions.isEmpty }
         let turn = Task { await running.send("slow") }
         await eventually { controller.status == .running }
-        // The idle session started later, yet it is in the list, above the Working shelf.
-        let ids = [idle, running].map { SessionWindowModel.NavigationTarget.live($0).id }
+        let ids = [asking, running, finished, idle].map { SessionWindowModel.NavigationTarget.live($0).id }
+        fixture.model.sidebarQuery = "not in the sidebar"
         #expect(SessionBoard.cards(fixture.model).map(\.id) == ids)
+        let menu = SessionMenu(owners: fixture.sessions.owners)
+        #expect(menu.needsYou.map(\.id) == [ids[0]])
+        #expect(fixture.sessions.attentionCount == menu.needsYou.count)
+        #expect(menu.working.map(\.id) == [ids[1]])
+        #expect(menu.finished.map(\.id) == [ids[2]])
+        await asking.stop()
+        await permission.value
         await running.stop()
         await turn.value
         await fixture.close()
@@ -153,6 +210,22 @@ import Testing
                 "\(working.title), \(fixture.directory.lastPathComponent), Working 1m 12s"
             )
         )
+        await owner.stop()
+        await turn.value
+        await fixture.close()
+    }
+
+    @Test func aWorkingCardSamplesThisTurnWithoutATranscriptWindow() async throws {
+        let fixture = try Fixture()
+        let (owner, controller) = try await fixture.start()
+        await owner.send("plan")
+        let turn = Task { await owner.send("slow") }
+        try await waitUntil { controller.turnStartedAt != nil }
+        let card = try #require(SessionBoard.cards(fixture.model).first)
+        #expect(card.reason == nil)
+        #expect(card.lastLine != "Echo: plan")
+        try await waitUntil { card.lastLine?.contains("…") == true }
+        #expect(card.compactDetail?.contains("…") == true)
         await owner.stop()
         await turn.value
         await fixture.close()
@@ -211,7 +284,37 @@ import Testing
         return host
     }
 
-    @Test func aCardGrowsWithTheLastLineAndAPendingRequest() async throws {
+    @Test(arguments: ["refusal", "max_tokens", "max_turn_requests"])
+    func aPartialAnswerDoesNotHideTheStopReason(_ reason: String) async throws {
+        let fixture = try Fixture()
+        let script = fixture.directory.appending(path: "stop.json")
+        try """
+        {"steps":[
+          {"step":"expectRequest","method":"initialize","result":{"protocolVersion":1}},
+          {"step":"expectRequest","method":"session/new","result":{"sessionId":"s"}},
+          {"step":"expectRequest","method":"session/prompt","deferAs":"turn"},
+          {"step":"sendNotification","method":"session/update","params":{"sessionId":"s",
+           "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Partial reply"}}}},
+          {"step":"respond","to":"turn","result":{"stopReason":"\(reason)"}},
+          {"step":"delay","milliseconds":30000}
+        ]}
+        """.write(to: script, atomically: true, encoding: .utf8)
+        let agent = AgentInstallRecord(
+            name: "Mock",
+            executable: fixture.agent.executable,
+            arguments: ["--scenario", script.path]
+        )
+        let owner = fixture.sessions.start(directory: fixture.directory, agent: agent)
+        await owner.startup?.value
+        await owner.send("hello")
+        let card = try #require(SessionBoard.cards(fixture.model).first)
+        #expect(card.activity == .done)
+        #expect(card.lastLine == "Partial reply")
+        #expect(card.compactDetail == (reason == "refusal" ? "Refused" : "Hit a limit"))
+        await fixture.close()
+    }
+
+    @Test func onlyThePendingRequestGrowsFromACompactRowToACard() async throws {
         _ = NSApplication.shared
         let fixture = try Fixture()
         let window = OffscreenWindow(size: .init(width: 320, height: 400))
@@ -223,8 +326,9 @@ import Testing
 
         await owner.send("hello")
         let said = try #require(SessionBoard.cards(fixture.model).first)
+        #expect(said.compactDetail == "Echo: hello")
         let saidHeight = await host(SessionCard(content: said) {}, in: window).fittingSize.height
-        #expect(saidHeight > bareHeight)
+        #expect(abs(saidHeight - bareHeight) < 3)
 
         let turn = Task { await owner.send("slow") }
         await eventually { controller.status == .running }

@@ -65,7 +65,7 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
                     )
                 )
             }
-            switch owner.activity {
+            switch owner.activity.attention {
             case .failed:
                 notices.append(
                     .init(
@@ -76,7 +76,7 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
                         body: owner.errorMessage ?? controller?.errorMessage ?? "The session failed"
                     )
                 )
-            case .done:
+            case .finished:
                 if let controller {
                     notices.append(
                         .init(
@@ -96,8 +96,13 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
 
     /// Sessions that have failed, shown or not.
     @MainActor static func failedSessions(_ owners: [LiveSession]) -> Set<UUID> {
-        Set(owners.compactMap { $0.activity == .failed ? $0.controller?.session.id ?? $0.sessionID : nil })
+        Set(owners.compactMap { $0.activity.attention == .failed ? $0.controller?.session.id ?? $0.sessionID : nil })
     }
+}
+
+extension SessionManager {
+    /// The Dock and menu bar need only the count, without reading commands, messages or plan details.
+    package var attentionCount: Int { owners.count { $0.activity.attention.needsYou } }
 }
 
 /// The system side of notifications and the Dock badge; injected so Core stays free of system frameworks.
@@ -105,7 +110,7 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
     func requestAuthorization() async
     func post(_ notice: AttentionNotice)
     func remove(ids: [String])
-    /// `badge` counts the sessions that need input; `live` counts the sessions that are running at all.
+    /// `badge` counts blocking and failed sessions; `live` counts the sessions that are running at all.
     func setDock(badge: Int, live: Int)
 }
 
@@ -154,8 +159,8 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
                 notices: AttentionNotice.derive(sessions.owners, shown: sessions.shownSessionIDs),
                 failed: AttentionNotice.failedSessions(sessions.owners),
                 shown: sessions.shownSessionIDs,
-                badge: sessions.owners.count { $0.activity == .needsInput },
-                live: sessions.owners.count { $0.activity != .failed }
+                badge: sessions.attentionCount,
+                live: sessions.owners.count { $0.activity.attention != .failed }
             )
         } onChange: { [weak self] in
             Task { @MainActor in self?.track() }

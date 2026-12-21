@@ -659,7 +659,7 @@ return and uses the latest snapshot. `SystemAttention` clears pending and delive
 
 `SystemAttention` routes a tap via `agenthesia://session/<id>` (`App/Info.plist`) to `RootView`'s `onOpenURL`.
 `WindowTarget` parses the URL for selection only (`SessionWindowModel.activate`). Decisions bypass activation.
-`SessionAttention.reject` rechecks the pending request and one-time rejection option by session and request ID.
+`SessionAttention.reject` rechecks the session, request and operation IDs plus the unique one-time rejection option.
 `AttentionSink.setDock(badge:live:)` carries separate counts for `.needsInput` and all nonfailed owners.
 `SystemAttention` caches the last `DockIconState` to avoid redundant redraws. `DockTileRenderer` hosts `AppIcon`
 while the live count is positive and otherwise removes the custom view so macOS composes `App/AppIcon.icon`.

@@ -18,7 +18,8 @@ notifications and the Dock still reflect those sessions ([ADR-0026](../adr/0026-
   ([ADR-0030](../adr/0030-notification-activation-and-identity.md)).
 - A permission banner offers **Reject once** for a single one-time rejection with a unique ID.
   The action is ignored after an answer or any change to the operation, even if the command later
-  changes back. Updates do not post a second banner. Approvals require the session or the board.
+  changes back. Updates do not post a second banner. If leaving the session triggers another banner
+  after the title changes, it reads `Permission needed`. Approvals require the session or the board.
 
 ## Dock
 
@@ -39,6 +40,6 @@ notifications and the Dock still reflect those sessions ([ADR-0026](../adr/0026-
 
 ## Changes
 
-- 2026-12-21, #444. Ignore stale rejection actions after an operation changes.
+- 2026-12-21, #444. Ignore stale rejection actions and omit stale titles from new banners.
 - 2026-12-19, #444. Remove the approval action from permission banners.
 - 2026-12-12, #388: documented current notification actions, Dock counts and quit confirmation from the code.

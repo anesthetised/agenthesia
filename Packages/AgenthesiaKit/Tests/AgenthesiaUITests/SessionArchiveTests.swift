@@ -231,6 +231,11 @@ import Testing
         let end = "Its history will be deleted. This cannot be undone."
         #expect(SessionWindowModel.PendingDelete(session: record, summary: .history).title == "Delete “New Session”?")
         #expect(message(.history) == end)
+        #expect(
+            message(.branch(name: "agenthesia/fix", commits: 1))
+                == "The session branch agenthesia/fix with 1 commit will be deleted. \(end)"
+        )
+        #expect(message(.branch(name: "agenthesia/fix", commits: nil)).contains("Git could not count"))
         #expect(message(.merged) == "This session was merged. \(end)")
         #expect(message(.discarded) == "This session was discarded. \(end)")
         #expect(

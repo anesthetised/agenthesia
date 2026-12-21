@@ -143,9 +143,11 @@ struct SessionInspector: View {
                 .help(model.mergeHelp ?? "")
         }
         if model.showsOpenPullRequest {
-            Button("Open Pull Request…", systemImage: "arrow.triangle.pull", action: model.requestPullRequest)
-                .buttonStyle(.bordered)
-                .disabled(!model.canOpenPullRequest)
+            Button("Open Pull Request…", systemImage: "arrow.triangle.pull") {
+                Task { await model.requestPullRequest() }
+            }
+            .buttonStyle(.bordered)
+            .disabled(!model.canOpenPullRequest)
         }
     }
 

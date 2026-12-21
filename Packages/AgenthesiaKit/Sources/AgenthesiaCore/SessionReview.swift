@@ -34,6 +34,8 @@ public import Workspace
     public var isHolding: Bool { held != nil }
     /// The view keeps displaying its last rendered diff until the replacement finishes rendering.
     public var renderedDocument: Document?
+    /// Keep the heading with the visible diff while the newly selected file is rendering.
+    public var previewPath: String? { previewFailure?.path ?? renderedDocument?.path ?? document?.path ?? selectedPath }
     public var renderedFailure: PreviewFailure?
     public var isShowingPreviousVersion: Bool {
         isHolding

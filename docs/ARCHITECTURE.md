@@ -578,7 +578,9 @@ append-only in the schema itself (`event_no_delete`); migration `v8-session-dele
 events of a session listed in `session_deletion`, which `PersistenceStore.deleteSession` fills and empties inside its
 one transaction (mark, delete the events, which hold the queue too, delete the record, unmark). `event` is the only
 table that references a session, and a test lists the foreign keys so a new one cannot be forgotten.
-`SessionManager.delete` refuses a live or starting session (`DeleteError.live`) and one being merged, discarded or
+A missing checkout can leave a session branch. The confirmation names that branch and its commit count
+when available. Delete repeats the summary under the session's deletion reservation and rejects a changed summary.
+`SessionManager.delete` refuses a live or starting session (`DeleteError.live`) and one being merged, pushed, discarded or
 deleted (`busy`); it removes the files first and deletes nothing when that fails: a worktree Agenthesia created goes
 through `SessionWorkspace.remove` (ADR-0032's checks; skipped when it is already gone after a discard or merge, or
 when neither it nor the project exists), and the folder of a session without a project goes to the Trash
@@ -868,14 +870,20 @@ merge, a remote that moved (rejected, nothing undone), no or a local upstream, a
 (`SessionWorkspace.remoteUpstream`, from ADR-0047's `upstream(of:in:)`) and `gh auth status` succeeding through
 `/usr/bin/env gh` with the login-shell environment (`gitHubCLIIsSignedIn`, a positive answer kept for the launch).
 `openPullRequest` refuses a busy session (`canBeginMerge`), marks it in `pushingIDs` (merge and discard refuse it
-meanwhile), commits the uncommitted changes (`commitUncommittedChanges`, `--no-verify`), pushes with `pushBranch`
-(`git push -u`, sharing the base push's output file, `GIT_TERMINAL_PROMPT=0` and 2-minute stop) and runs `gh pr create`
+meanwhile), commits the uncommitted changes (`commitUncommittedChanges`, `--no-verify`), pushes without
+prompting or forcing (two-minute timeout) and runs `gh pr create`
 (`GH_PROMPT_DISABLED`), reading the number from the URL it prints. The result is appended as its own event kind,
 `session.pullRequestOpened` with `PullRequest(url, number)`, through the session's log (`SessionManager.append`), which
 shows it in a live controller at once; builds that do not know the kind skip it, which a new `SessionEvent` case would not allow.
 `TranscriptState.pullRequest` replays it with a notice. `PullRequestFlow` (UI) hosts the sheet and rechecks the target
 or, with a pull request, `hasUnpushedWork` for Push, keyed on the session, the file index, the status and the pull
 request. The discard summary names the branch's remote upstream. Tests use a local bare remote and a fake `gh`.
+
+For a nested session, `SessionManager.publishCheck` compares the whole worktree and outgoing history with
+the local remote-tracking ref for the base (Create) or session branch (Push). It does not fetch. Git lists
+both sides of renames and files reverted in later commits. The destination and byte-exact outside paths are
+checked before committing and again against the resulting commit. Only that commit is pushed. Create then
+sets tracking explicitly. A late change can leave a local commit for the next attempt.
 
 Sessions in a Git project's own folder ([ADR-0043](adr/0043-sessions-in-the-project-folder.md), see *folder
 sessions* above) have no worktree, so `removableWorktree` fails for them and neither Push nor Open Pull Request… is

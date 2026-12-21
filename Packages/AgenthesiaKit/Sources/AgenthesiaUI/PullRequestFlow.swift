@@ -12,6 +12,19 @@ struct PullRequestFlow: ViewModifier {
             .sheet(item: $model.pullRequestDraft) { draft in
                 PullRequestSheet(draft: draft) { Task { await model.confirmPullRequest(draft) } }
             }
+            .sheet(item: $model.pendingPush) { pending in
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Push to pull request #\(pending.number)?").font(.headline)
+                    OutsideChanges(folder: pending.check.subdirectory, paths: pending.check.outsidePaths)
+                    HStack {
+                        Spacer()
+                        Button("Cancel", role: .cancel) { model.pendingPush = nil }.keyboardShortcut(.cancelAction)
+                        Button("Push") { Task { await model.pushPullRequestBranch(confirming: pending) } }
+                    }
+                }
+                .padding(20)
+                .frame(width: 480)
+            }
     }
 
     private struct Key: Equatable {

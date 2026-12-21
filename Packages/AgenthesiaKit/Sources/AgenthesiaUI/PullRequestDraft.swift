@@ -9,6 +9,11 @@ import Persistence
     let target: SessionManager.PullRequestTarget
     var title: String
     var body = ""
+    /// Nil until the work to be published has been checked.
+    var check: SessionManager.PublishCheck? {
+        didSet { confirmedOutsidePaths = false }
+    }
+    var confirmedOutsidePaths = false
     /// The step Create is at, or the one that failed; nil before Create.
     var step: SessionManager.PullRequestStep?
     var isRunning = false
@@ -22,7 +27,10 @@ import Persistence
         self.title = title
     }
 
-    var canCreate: Bool { !isRunning && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canCreate: Bool {
+        guard let check, check.outsidePaths.isEmpty || confirmedOutsidePaths else { return false }
+        return !isRunning && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     func label(of step: SessionManager.PullRequestStep) -> String {
         switch step {

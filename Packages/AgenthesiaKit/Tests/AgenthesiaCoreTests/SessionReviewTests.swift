@@ -141,6 +141,10 @@ import Testing
         // Another keypress before the second file loads must not skip it.
         review.markSelectedViewedAndAdvance()
         #expect(review.selectedPath == "b" && !review.viewed.isViewed("b"))
+        await review.loadSelection()
+        #expect(review.document?.path == "b" && review.previewPath == "a")
+        review.renderedDocument = review.document
+        #expect(review.previewPath == "b")
     }
 
     @Test func advancingFromABinaryFileWaitsForTheNextPreview() async throws {

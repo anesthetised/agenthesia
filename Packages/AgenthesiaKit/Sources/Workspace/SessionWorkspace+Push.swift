@@ -86,6 +86,91 @@ extension SessionWorkspace {
         }
     }
 
+    /// A nested worktree publishes history, including changes reverted by a later commit. Only the
+    /// immutable tip checked after staging may be sent to the remote.
+    package struct Publication: Sendable {
+        package let outsidePaths: [String]
+        package let remote: String
+        package let remoteBranch: String
+        let tip: String
+    }
+
+    /// Compare Create to the base branch's upstream and later pushes to the session branch's own upstream.
+    package static func publication(
+        of worktree: Worktree,
+        baseBranch: String?,
+        includeUncommitted: Bool
+    ) async throws -> Publication {
+        try await blocking {
+            let directory = worktree.directory
+            let branch = baseBranch ?? worktree.branch
+            let ref = "refs/heads/\(worktree.branch)"
+            guard let folder = worktree.subdirectory, try isRegistered(worktree),
+                try git(["symbolic-ref", "--quiet", "HEAD"], in: directory) == ref
+            else { throw WorkspaceError(message: MergeBlocker.worktreeUnavailable.explanation) }
+            guard let upstream = upstream(of: branch, in: directory), upstream.remote != ".",
+                upstream.remoteBranch.hasPrefix("refs/heads/")
+            else { throw WorkspaceError(message: "“\(branch)” has no upstream on a remote.") }
+            let start = try git(["rev-parse", "--verify", upstream.ref], in: directory)
+            let tip = try git(["rev-parse", "--verify", ref], in: directory)
+            let base = try git(["merge-base", start, tip], in: directory)
+            // Without rename detection both endpoints are listed. Keep the Git bytes distinct even for
+            // canonically equivalent names.
+            let options = ["--name-only", "--no-renames", "--ignore-submodules=none", "-z"]
+            let diff = try gitOutput(
+                ["diff"] + options + [base] + (includeUncommitted ? [] : [tip]) + ["--"],
+                in: directory
+            )
+            var paths = Set(diff.split(separator: 0))
+            if includeUncommitted {
+                let new = try gitOutput(["ls-files", "--others", "--exclude-standard", "-z"], in: directory)
+                paths.formUnion(new.split(separator: 0))
+            }
+            if baseBranch != nil, paths.isEmpty {
+                throw WorkspaceError(message: "The session has no changes for a pull request.")
+            }
+            let history = try gitOutput(
+                ["log", "--format=", "--diff-merges=first-parent"] + options + ["\(start)..\(tip)", "--"],
+                in: directory
+            )
+            paths.formUnion(history.split(separator: 0))
+            let prefix = (folder + "/").utf8
+            let outside = try paths.filter { !$0.starts(with: prefix) }.map(reviewPath)
+            return Publication(
+                outsidePaths: outside.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) },
+                remote: upstream.remote,
+                remoteBranch: String(upstream.remoteBranch.dropFirst("refs/heads/".count)),
+                tip: tip
+            )
+        }
+    }
+
+    package static func push(
+        _ publication: Publication,
+        from worktree: Worktree,
+        creating: Bool,
+        environment: [String: String]
+    ) async throws {
+        try await blocking {
+            let branch = creating ? worktree.branch : publication.remoteBranch
+            try runPush(
+                ["push", "--no-follow-tags", publication.remote, "\(publication.tip):refs/heads/\(branch)"],
+                in: worktree.directory,
+                environment: environment,
+                timeout: .seconds(120)
+            )
+        }
+    }
+
+    /// A SHA refspec gives `push -u` no local branch to configure. The push already succeeded, so
+    /// a failure here has the same recovery as a failure to create the pull request.
+    package static func trackPublishedBranch(_ worktree: Worktree, on remote: String) async throws {
+        try await git(
+            ["branch", "--set-upstream-to=refs/remotes/\(remote)/\(worktree.branch)", worktree.branch],
+            in: worktree.directory
+        )
+    }
+
     /// The worktree has uncommitted changes or commits its branch's upstream does not have; false without an
     /// upstream.
     public static func hasUnpushedWork(in worktree: URL) async -> Bool {

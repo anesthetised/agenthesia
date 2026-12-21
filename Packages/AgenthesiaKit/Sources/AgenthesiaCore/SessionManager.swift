@@ -92,9 +92,9 @@ public final class SessionManager {
 
     /// The owner that has the session live, or a new one that continues it once earlier owners of the
     /// session have closed, so one owner writes to its log at a time (ADR-0017). Nil while its worktree is
-    /// being discarded or merged.
+    /// being discarded, deleted or merged.
     @discardableResult public func resume(_ session: SessionRecord) -> LiveSession? {
-        guard !isDiscarding(session.id), !isMerging(session.id) else { return nil }
+        guard !isDiscarding(session.id), !isMerging(session.id), !deletingIDs.contains(session.id) else { return nil }
         if let live = owner(of: session.id) { return live }
         settledIDs.remove(session.id)
         let previous = owners.filter { $0.sessionID == session.id }
@@ -171,11 +171,7 @@ public final class SessionManager {
     /// Whether the session has a worktree Agenthesia created and nothing blocks discarding or merging it now.
     /// Callers check the recorded outcome (`SessionLibrary.worktreeOutcomes`) themselves.
     public func canDiscard(_ session: SessionRecord, project: ProjectRecord?) -> Bool {
-        guard let project, !isDiscarding(session.id), !isMerging(session.id), !isStarting(session.id),
-            !pushingIDs.contains(session.id)
-        else {
-            return false
-        }
+        guard let project, !isOccupied(session.id) else { return false }
         return worktree(of: session, project: project) != nil
     }
 
@@ -190,7 +186,7 @@ public final class SessionManager {
     }
 
     public enum DiscardError: LocalizedError, Equatable {
-        case notRemovable, starting, alreadyRemoved, merging, pushing
+        case notRemovable, starting, alreadyRemoved, merging, pushing, deleting
 
         public var errorDescription: String? {
             switch self {
@@ -199,6 +195,7 @@ public final class SessionManager {
             case .alreadyRemoved: "The worktree of this session was already removed."
             case .merging: "The session is being merged. Try again once the merge has finished."
             case .pushing: "The session’s branch is being pushed. Try again once the push has finished."
+            case .deleting: "The session is being deleted."
             }
         }
     }
@@ -225,6 +222,7 @@ public final class SessionManager {
         guard !isStarting(session.id) else { throw DiscardError.starting }
         guard !isMerging(session.id) else { throw DiscardError.merging }
         guard !pushingIDs.contains(session.id) else { throw DiscardError.pushing }
+        guard !deletingIDs.contains(session.id) else { throw DiscardError.deleting }
         let task = Task {
             let (worktree, outcome) = try await removableWorktree(session)
             for owner in owners where owner.sessionID == session.id { await end(owner) }
@@ -407,7 +405,7 @@ public final class SessionManager {
     }
 
     private func isOccupied(_ id: UUID) -> Bool {
-        isMerging(id) || isDiscarding(id) || isStarting(id) || pushingIDs.contains(id)
+        isMerging(id) || isDiscarding(id) || isStarting(id) || pushingIDs.contains(id) || deletingIDs.contains(id)
     }
 
     /// Starting a new session or continuing a saved one.

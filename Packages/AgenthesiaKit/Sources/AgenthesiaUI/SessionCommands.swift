@@ -61,7 +61,7 @@ public struct SessionCommands: Commands {
                     .help(model?.mergeHelp ?? "")
             }
             if model?.showsOpenPullRequest == true {
-                Button("Open Pull Request…") { model?.requestPullRequest() }
+                Button("Open Pull Request…") { Task { [model] in await model?.requestPullRequest() } }
                     .disabled(model?.canOpenPullRequest != true)
             }
             Divider()

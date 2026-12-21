@@ -67,7 +67,8 @@ mixed paths, refusal after a same-count replacement and the final squash. Select
 diff, the render interval and a file removed from the index. Tests cover binary replacements, marks made
 during refresh, moving the session folder, symlink substitution and both deletion warnings after a
 commit hook leaves new work. Real local remotes and a fake GitHub CLI cover Create and subsequent Push,
-including renamed and reverted files, new files during staging and a moving branch. Tests also cover a
+including renamed and reverted files, new files during staging, a moving branch, an upstream switched
+to main and a remote rewind followed by fetch and retry. Tests also cover a
 surviving branch after manual checkout removal, concurrent deletion, a pending question during review
 and the displayed diff's heading. The live nested sheets and VoiceOver still need verification.
 

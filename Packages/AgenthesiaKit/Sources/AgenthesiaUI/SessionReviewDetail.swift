@@ -15,7 +15,7 @@ struct SessionReviewDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let path = review.previewFailure?.path ?? review.document?.path ?? review.selectedPath {
+            if let path = review.previewPath {
                 HStack {
                     Text(path).font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(path)
                     Spacer(minLength: 8)

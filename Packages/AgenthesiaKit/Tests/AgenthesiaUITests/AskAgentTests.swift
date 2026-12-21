@@ -1,3 +1,4 @@
+import ACP
 import AppKit
 import Foundation
 import SwiftUI
@@ -95,8 +96,25 @@ import Testing
         await review.refresh()
         review.hasSelection = true
         #expect(model.promptUnavailableReason == nil && model.canAskAgent)
-        await model.endSession()
         let controller = try #require(fixture.owner.controller)
+        let id = try #require(controller.session.agentSessionID)
+        let request = ACP.ElicitationRequest(
+            message: "Name",
+            mode: .form(.init(properties: ["name": .string(.init())])),
+            scope: .session(id, toolCallId: nil)
+        )
+        let asking = Task { await controller.requestInput(request) }
+        try await waitUntil { !controller.pendingInputs.isEmpty }
+        #expect(
+            !model.canAskAgent && model.askAgentHelp == "Answer or skip the agent’s question before quoting changes"
+        )
+        model.askAgent()
+        #expect(model.composerInsertion == nil && model.composerFocusRequests == 0)
+        let form = try #require(model.dockedInput(controller))
+        #expect(form.decline())
+        _ = await asking.value
+        #expect(model.canAskAgent)
+        await model.endSession()
         try await waitUntil { controller.status == .closed }
         #expect(model.isReviewShown && review.hasSelection)
         #expect(!model.canAskAgent)

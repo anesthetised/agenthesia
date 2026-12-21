@@ -25,7 +25,6 @@ import Testing
             id: id,
             options: Self.options,
             toolTitle: nil,
-            callTitle: nil,
             toolCall: .init(toolCallId: ACP.ToolCallID(call), title: "Write note.txt")
         )
     }

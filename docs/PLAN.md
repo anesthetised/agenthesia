@@ -72,7 +72,8 @@ verification.
 **#444 (permission context).** Offscreen requests and replay now follow late operation details until resolution.
 Only complete explicit commands without a diff offer one-time approval on Overview. The session keeps all choices.
 Swift Testing covers pending updates, replay, Copy, options, arming, ambiguous arguments and a changed
-command in the menu model. A separate MockAgent build in both appearances showed the original command and
+command in the menu model. Tests also cover repeated option kinds and IDs, a changed sidebar title,
+and a notification received after the command changes and then changes back. A separate MockAgent build in both appearances showed the original command and
 string arguments in the session. Overview offered only Open and Reject Once. The native menu, system
 notification delivery and VoiceOver remain manual checks.
 

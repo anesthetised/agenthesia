@@ -367,6 +367,9 @@ The oldest pending permission request is docked above the composer card (`Permis
 `DockedPermission` builds it from `SessionController.pendingPermissions`, which follow the operation until resolution.
 `TranscriptState` applies tool updates to matching pending rows in log order, including during replay. The controller
 refreshes these requests without waiting for a transcript frame. Later tool updates leave the decision row alone.
+`PendingPermission.operationID` changes with each committed change to the operation, including a return to an
+earlier value. A notification can reject only the same request and operation. Quick actions require a single
+option of that kind and an ID unique across all choices.
 `PermissionCommand` derives the preview for the session and menu from the current call, preserving ambiguous
 argument fields as JSON. Only `explicitCommand` can qualify for quick approval. The buttons wrap
 (`WrappingLayout`). Each request, updated command or changed diff gets a new card identity, so `PermissionArming` ignores clicks and shortcuts for 400 ms
@@ -519,7 +522,7 @@ so the first row need not wait for a new table. A query change never animates. A
 Each row carries its project (`nil` while unknown). `ProjectBadge.initials` draws a row's badge; its tint is a 64-bit
 FNV-1a hash of the name, since `hashValue` changes per launch. `SidebarReason` (Core, pure) derives a row's reason from
 `LiveSession.Activity`, so it never contradicts the status symbol; a permission request that names its call only by id
-takes the title the agent reported earlier (`PendingPermission.callTitle`), and the running turn's origin label comes
+takes the latest reported title (`PendingPermission.callTitle`), and the running turn's origin label comes
 from `TranscriptState.turnOrigin`. `SubtitleLayout` lays out the second line. The time is the last activity:
 `SessionController.lastActivity` for a live session (the minute of the last stored event, set at most once a minute and
 seeded when history loads), `PersistenceStore.lastEvents()` for a saved one (`SessionLibrary.lastEvents()` returns it

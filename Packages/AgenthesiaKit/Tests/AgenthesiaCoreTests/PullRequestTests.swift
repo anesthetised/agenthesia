@@ -128,18 +128,30 @@ import Workspace
         try write("another change", to: "source", in: session)
         let previous = try await manager.publishCheck(session)
         let before = try await helpers.git(["rev-parse", target.branch], in: remote)
-        try await helpers.git(["push", "-q", "-u", "origin", "\(target.branch):refs/heads/alternate"], in: root)
-        await #expect(throws: SessionManager.PullRequestError.self) {
+        let main = try await helpers.git(["rev-parse", "main"], in: remote)
+        try await helpers.git(["branch", "--set-upstream-to=origin/main"], in: root)
+        await #expect(throws: (any Error).self) {
             try await manager.push(session, confirmed: previous)
         }
-        let redirected = try await manager.publishCheck(session)
-        #expect(redirected.outsidePaths == previous.outsidePaths)
-        try await manager.push(session, confirmed: redirected)
+        await #expect(throws: (any Error).self) { try await manager.publishCheck(session) }
         #expect(try await helpers.git(["rev-parse", target.branch], in: remote) == before)
-        #expect(
-            try await helpers.git(["rev-parse", "alternate"], in: remote)
-                == helpers.git(["rev-parse", "HEAD"], in: root)
-        )
+        #expect(try await helpers.git(["rev-parse", "main"], in: remote) == main)
+        #expect(try await helpers.git(["rev-parse", "HEAD"], in: root) == before)
+
+        // A rewind on the server would re-publish the earlier outside paths even on a fast-forward.
+        try await helpers.git(["branch", "--set-upstream-to=origin/\(target.branch)"], in: root)
+        try await helpers.git(["update-ref", "refs/heads/\(target.branch)", main, before], in: remote)
+        let stale = try await manager.publishCheck(session)
+        #expect(stale.outsidePaths.isEmpty)
+        await #expect(throws: SessionManager.PullRequestError.self) {
+            try await manager.push(session, confirmed: stale)
+        }
+        #expect(try await helpers.git(["rev-parse", target.branch], in: remote) == main)
+        try await helpers.git(["fetch", "-q", "origin"], in: root)
+        let updated = try await manager.publishCheck(session)
+        #expect(updated.outsidePaths.contains("late"))
+        try await manager.push(session, confirmed: updated)
+        #expect(!(await manager.hasUnpushedWork(session)))
     }
 
     @Test func nestedCreateRechecksTheStagedResultBeforePublishing() async throws {

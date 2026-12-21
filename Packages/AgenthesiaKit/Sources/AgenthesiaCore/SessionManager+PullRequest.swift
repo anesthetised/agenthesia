@@ -250,7 +250,6 @@ extension SessionManager {
                 try await SessionWorkspace.push(
                     publication,
                     from: worktree,
-                    creating: target != nil,
                     environment: environment
                 )
             } else {

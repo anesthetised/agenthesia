@@ -32,7 +32,9 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
             let title =
                 owner.controller?.session.title ?? owner.resuming?.title ?? controller?.title ?? "New Session"
             var notices = (controller?.pendingPermissions ?? []).map { request in
-                AttentionNotice(
+                // A repost after leaving the session must not label a new operation with its old title.
+                let name = request.toolTitle == request.callTitle ? request.toolTitle : nil
+                return AttentionNotice(
                     id: "permission.\(request.id)",
                     sessionID: session,
                     kind: .permission(
@@ -40,7 +42,7 @@ public struct AttentionNotice: Equatable, Sendable, Identifiable {
                         rejectOperationID: request.rejectOnce == nil ? nil : request.operationID
                     ),
                     title: title,
-                    body: request.toolTitle.map { "Permission needed: \($0)" } ?? "Permission needed"
+                    body: name.map { "Permission needed: \($0)" } ?? "Permission needed"
                 )
             }
             notices += (controller?.pendingInputs ?? []).map {

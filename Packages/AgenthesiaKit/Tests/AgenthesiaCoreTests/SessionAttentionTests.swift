@@ -111,7 +111,19 @@ import Testing
         let notice = try #require(sink.live.values.first)
         #expect(notice.body == "Permission needed: Run swift test")
         #expect(notice.kind == .permission(requestID: request.id, rejectOperationID: request.operationID))
-        #expect(attention.reject(requestID: request.id, operationID: request.operationID, in: controller.session.id))
+        let window = NSObject()
+        manager.setShown(controller.session.id, in: window)
+        try await waitUntil { sink.live.isEmpty }
+        let update = ACP.SessionUpdate.toolCallUpdate(.init(toolCallId: "t", title: "Run swift build"))
+        await controller.sessionUpdate(update, in: agentID, rawNotification: try rawUpdate(update, session: agentID))
+        manager.setShown(nil, in: window)
+        try await waitUntil { !sink.live.isEmpty }
+        let repost = try #require(sink.live.values.first)
+        let current = try #require(controller.pendingPermissions.first)
+        #expect(current.callTitle == "Run swift build" && current.operationID != request.operationID)
+        #expect(repost.body == "Permission needed")
+        #expect(repost.kind == .permission(requestID: request.id, rejectOperationID: current.operationID))
+        #expect(attention.reject(requestID: request.id, operationID: current.operationID, in: controller.session.id))
         #expect(await answer.value == .selected("no"))
         await owner.stop()
         await turn.value
@@ -128,7 +140,7 @@ import Testing
         let controller = try #require(owner.controller)
         let session = controller.session.id
         let agentID = try #require(controller.session.agentSessionID)
-        let turn = Task { await owner.send("write /tmp/attention.txt content") }
+        let turn = Task { await owner.send("write attention.txt content") }
         try await waitUntil { !sink.live.isEmpty }
         let request = try #require(controller.pendingPermissions.first)
         let banner = try #require(sink.live.values.first)
